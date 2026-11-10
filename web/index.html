@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Importação de Pagamentos · Unità Engenharia</title>
+  <meta name="theme-color" content="#FE5000">
+  <link rel="icon" href="assets/favicon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css?v=20261110d">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar__inner">
+      <a class="brand" href="#/arquivos" aria-label="Início">
+        <img src="assets/logo-unita-white.png" alt="Unità Engenharia" class="brand__logo">
+        <span class="brand__titulo">Importação de Pagamentos <span class="brand__sub">ERP UAU</span></span>
+      </a>
+      <nav class="nav" aria-label="Principal">
+        <a href="#/arquivos" data-rota="arquivos">Inserção de Arquivos</a>
+        <a href="#/preenchimentos" data-rota="preenchimentos">Preenchimentos</a>
+        <a href="#/importacao" data-rota="importacao">Importação</a>
+        <a href="#/validacoes" data-rota="validacoes">Validações</a>
+        <a href="#/historico" data-rota="historico">Histórico</a>
+        <a href="#/parametros" data-rota="parametros">Parâmetros</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" id="app" tabindex="-1">
+    <p class="carregando">Carregando…</p>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- Importação: envio dos dois arquivos da contabilidade, com explicação curta ao lado de cada um -->
+  <template id="tpl-importacao">
+    <section class="pagina">
+      <div class="pagina__cabecalho">
+        <div>
+          <h1>Inserção de Arquivos</h1>
+          <p class="muted">Envie os arquivos mensais da contabilidade (pode enviar vários de uma vez, ex.: um par por empresa). O tipo e as datas são informados na aba Importação.</p>
+        </div>
+      </div>
+
+      <form id="form-importacao" class="card envio-arquivos" novalidate>
+        <div class="envio-linha">
+          <div class="envio-campo">
+            <label class="dropzone dropzone--compacta" data-campo="empregados">
+              <input type="file" name="empregados" accept=".xlsx,.xls" multiple>
+              <span class="dropzone__titulo">Empregados em Excel <span class="muted">(opcional)</span></span>
+              <span class="dropzone__arquivo">Clique ou arraste um ou mais arquivos</span>
+            </label>
+            <div class="anexos" data-anexos="empregados" hidden></div>
+          </div>
+          <p class="envio-explicacao">Colaboradores da contabilidade: usamos <b>CPF</b>, <b>empresa</b>, <b>centro de custo</b> e <b>cargo</b>.<br>
+            Colunas obrigatórias: Cód Emp, CPF, Descrição Ccusto e Descrição cargo. Aceita .xlsx e .xls.<br>
+            <b>Opcional:</b> sem ele, valem os colaboradores já cadastrados; CPFs do líquido sem cadastro são sinalizados.</p>
+        </div>
+        <div class="envio-linha">
+          <div class="envio-campo">
+            <label class="dropzone dropzone--compacta" data-campo="liquidos">
+              <input type="file" name="liquidos" accept=".xlsx" multiple>
+              <span class="dropzone__titulo">Relatório de Líquidos</span>
+              <span class="dropzone__arquivo">Clique ou arraste um ou mais arquivos</span>
+            </label>
+            <div class="anexos" data-anexos="liquidos" hidden></div>
+          </div>
+          <p class="envio-explicacao">Líquidos a pagar: usamos <b>CPF</b> e <b>valor líquido</b>; o cabeçalho traz empresa, competência e cálculo.<br>
+            Valores zerados não entram (o ERP não aceita zeros).</p>
+        </div>
+        <div class="envio-linha">
+          <div class="envio-campo">
+            <label class="dropzone dropzone--compacta" data-campo="consignado">
+              <input type="file" name="consignado" accept=".pdf" multiple>
+              <span class="dropzone__titulo">Consignado (PDF)</span>
+              <span class="dropzone__arquivo">Clique ou arraste um ou mais arquivos</span>
+            </label>
+            <div class="anexos" data-anexos="consignado" hidden></div>
+          </div>
+          <p class="envio-explicacao">Demonstrativo da guia de consignado: usamos <b>CPF</b> e <b>valor</b>, somando os contratos do mesmo CPF.<br>
+            Envie <b>no lugar</b> do Relatório de Líquidos. Sem arquivo de Empregados, vale o do último envio.</p>
+        </div>
+        <div class="envio-linha">
+          <div class="envio-campo">
+            <label class="dropzone dropzone--compacta" data-campo="beneficio">
+              <input type="file" name="beneficio" accept=".xlsx,.xls" multiple>
+              <span class="dropzone__titulo">Benefício admissional (Excel)</span>
+              <span class="dropzone__arquivo">Clique ou arraste um ou mais arquivos</span>
+            </label>
+            <div class="anexos" data-anexos="beneficio" hidden></div>
+          </div>
+          <p class="envio-explicacao">Lê a aba <b>LANÇAMENTO</b>: Nome, CPF, Cargo, <b>Obra</b>, <b>Empresa</b> e <b>Valor</b>. Sempre no insumo <b>IS01715</b>
+            e no vínculo de benefícios da obra. Empresa/obra da planilha → UAU (uma vez) e vínculo, quando faltar: Preenchimentos › Benefícios. Envie sozinho.</p>
+        </div>
+        <div class="envio-linha">
+          <div class="envio-campo">
+            <label class="dropzone dropzone--compacta" data-campo="marka">
+              <input type="file" name="marka" accept=".pdf" multiple>
+              <span class="dropzone__titulo">Contabilidade Marka – Extrato Mensal (PDF)</span>
+              <span class="dropzone__arquivo">Clique ou arraste um ou mais arquivos</span>
+            </label>
+            <div class="anexos" data-anexos="marka" hidden></div>
+          </div>
+          <p class="envio-explicacao">Folha ou adiantamento da outra contabilidade: usamos <b>nome</b>, <b>CPF</b>, <b>cargo</b>, <b>centro de custo</b> e o <b>Líquido</b> (só maior que zero).
+            Empresa no UAU: sempre <b>45 - Marka Prime</b>. Obra, vínculo e item de cada colaborador: Preenchimentos › Colaboradores. Envie sozinho (sem Empregados nem Líquidos).</p>
+        </div>
+        <div class="envio-linha">
+          <div class="envio-campo">
+            <label class="dropzone dropzone--compacta" data-campo="miraus">
+              <input type="file" name="miraus" accept=".pdf" multiple>
+              <span class="dropzone__titulo">Contabilidade Miraus – Líquido da Folha (PDF)</span>
+              <span class="dropzone__arquivo">Clique ou arraste um ou mais arquivos</span>
+            </label>
+            <div class="anexos" data-anexos="miraus" hidden></div>
+          </div>
+          <p class="envio-explicacao">Salário ou adiantamento da Miraus: usamos <b>nome</b>, <b>CPF</b>, <b>função</b> e o <b>líquido</b>.
+            Sempre na <b>empresa 43</b>, <b>obra P021C</b>. Vínculo de cada função: Preenchimentos › Cargo; item: Preenchimentos › Colaboradores.
+            O PDF não traz o mês: informe o tipo e o mês de referência na IMPORTAÇÃO. Envie sozinho.</p>
+        </div>
+        <div class="envio-acao">
+          <button class="btn btn--primary btn--grande" type="submit">Processar arquivos</button>
+        </div>
+      </form>
+    </section>
+  </template>
+
+  <!-- Importação › IMPORTAÇÃO: estrutura da planilha + extração -->
+  <template id="tpl-planilha">
+    <section class="pagina">
+      <div class="cabecalho-compacto">
+        <div class="cabecalho-compacto__titulo">
+          <h1 title="Uma linha por valor a pagar do Relatório de Líquidos, no formato do módulo de customização do ERP UAU. Células em destaque ainda faltam preencher.">Importação</h1>
+          <span data-contexto></span>
+        </div>
+        <nav class="pilulas" role="tablist" aria-label="Tipo de importação">
+          <a role="tab" href="#/importacao/planilha" class="is-ativa" aria-selected="true">IMPORTAÇÃO</a>
+          <a role="tab" href="#/importacao/encargos" aria-selected="false">IMPORTAÇÃO ENCARGOS</a>
+        </nav>
+        <div class="acoes-cabecalho" id="planilha-acoes"></div>
+      </div>
+      <div id="planilha-conteudo"></div>
+    </section>
+  </template>
+
+  <!-- Histórico: importações gravadas, separadas em Salários, Adiantamentos e Encargos -->
+  <template id="tpl-historico">
+    <section class="pagina">
+      <div class="pagina__cabecalho">
+        <div>
+          <h1>Histórico de lançamentos</h1>
+          <p class="muted">Cada importação gravada fica aqui para consulta e nova extração. Gravar de novo a mesma competência substitui a gravação anterior.</p>
+        </div>
+        <div class="acoes-cabecalho" id="historico-acoes"></div>
+      </div>
+      <div id="historico-conteudo"></div>
+    </section>
+  </template>
+
+  <!-- IMPORTAÇÃO ENCARGOS: guias por empresa rateadas pelos salários do mês -->
+  <template id="tpl-encargos">
+    <section class="pagina">
+      <div class="cabecalho-compacto">
+        <div class="cabecalho-compacto__titulo">
+          <h1 title="A guia de cada encargo (Preenchimentos › Guias de encargos) é rateada pelos salários da base de rateio da empresa, nos mesmos destinos de planejamento. Células em destaque ainda faltam preencher.">Importação</h1>
+          <span data-contexto></span>
+        </div>
+        <nav class="pilulas" role="tablist" aria-label="Tipo de importação">
+          <a role="tab" href="#/importacao/planilha" aria-selected="false">IMPORTAÇÃO</a>
+          <a role="tab" href="#/importacao/encargos" class="is-ativa" aria-selected="true">IMPORTAÇÃO ENCARGOS</a>
+        </nav>
+        <div class="acoes-cabecalho" id="planilha-acoes"></div>
+      </div>
+      <div id="planilha-conteudo"></div>
+    </section>
+  </template>
+
+  <!-- Validações: o que falta para o sistema ficar completo, com atalho para cada ajuste -->
+  <template id="tpl-validacoes">
+    <section class="pagina">
+      <div class="pagina__cabecalho">
+        <div>
+          <h1>Validações</h1>
+          <p class="muted" data-descricao>O que ainda falta preencher para o lançamento ficar completo. Clique em "Ir para o ajuste" para abrir a tela certa.</p>
+        </div>
+        <div class="acoes-cabecalho" id="validacoes-acoes"></div>
+      </div>
+      <nav class="subtabs" role="tablist">
+        <a role="tab" href="#/validacoes/pendencias" data-sub="pendencias">Pendências</a>
+        <a role="tab" href="#/validacoes/saldo" data-sub="saldo">Saldo do planejamento</a>
+      </nav>
+      <div id="validacoes-conteudo"><p class="carregando">Verificando…</p></div>
+    </section>
+  </template>
+
+  <!-- Preenchimentos: DE/PARA (Empresa, Obra, Cargo, Colaboradores) e guias de encargos -->
+  <template id="tpl-tabelas">
+    <section class="pagina">
+      <div class="pagina__cabecalho">
+        <div>
+          <h1>Preenchimentos</h1>
+          <p class="muted">DE/PARA entre a contabilidade e o ERP UAU (preencha na ordem: Empresa, Obra, Cargo e Colaboradores) e as guias de encargos por empresa.</p>
+        </div>
+      </div>
+      <nav class="subtabs" role="tablist">
+        <a role="tab" href="#/preenchimentos/empresas" data-sub="empresas">Empresa</a>
+        <a role="tab" href="#/preenchimentos/obras" data-sub="obras">Obra</a>
+        <a role="tab" href="#/preenchimentos/cargos" data-sub="cargos">Cargo</a>
+        <a role="tab" href="#/preenchimentos/colaboradores" data-sub="colaboradores">Colaboradores</a>
+        <a role="tab" href="#/preenchimentos/beneficios" data-sub="beneficios">Benefícios</a>
+        <a role="tab" href="#/preenchimentos/guias" data-sub="guias">Guias de encargos</a>
+      </nav>
+      <div id="tabelas-conteudo"></div>
+    </section>
+  </template>
+
+  <template id="tpl-configuracoes">
+    <section class="pagina">
+      <div class="pagina__cabecalho">
+        <div>
+          <h1>Parâmetros</h1>
+          <p class="muted">Opções usadas em todo o sistema.</p>
+        </div>
+      </div>
+      <div class="parametros-grade">
+        <section class="card parametro">
+          <h2 class="card__titulo">Tipos de lançamento</h2>
+          <p class="muted">Códigos de ITEMPROCESSO de referência.</p>
+          <div class="tipos-tabela">
+            <div class="tipos-tabela__cabecalho"><span>Descrição</span><span>Código</span><span></span></div>
+            <div id="tipos-lista"></div>
+          </div>
+          <div class="parametro__acoes">
+            <button class="btn btn--ghost btn--sm" id="tipo-adicionar" type="button">+ Adicionar tipo</button>
+            <button class="btn btn--primary" id="tipos-salvar" type="button">Gravar</button>
+          </div>
+        </section>
+        <form class="card parametro" id="form-mespl">
+          <h2 class="card__titulo">Mês de planejamento (MESPL)</h2>
+          <p class="muted">Coluna MESPL de todas as importações. Normalmente muda uma vez por ano.</p>
+          <label class="campo"><span>Mês de planejamento <em>*</em></span>
+            <input type="date" name="mes_planejamento" required></label>
+          <div class="parametro__acoes"><button class="btn btn--primary" type="submit">Gravar</button></div>
+        </form>
+        <form class="card parametro" id="form-estagiario">
+          <h2 class="card__titulo">Estagiários</h2>
+          <p class="muted">No pagamento de salários, o líquido do estagiário vira duas linhas: <b>bolsa</b> (líquido − VT) e <b>VT</b>.</p>
+          <div class="parametro__campos">
+            <label class="campo"><span>Valor do VT (R$) <em>*</em></span>
+              <input type="number" name="valor_vt" min="0.01" step="0.01" required></label>
+            <label class="campo"><span>ITEMPROCESSO bolsa <em>*</em></span>
+              <input type="text" name="codigo_bolsa" required></label>
+            <label class="campo"><span>ITEMPROCESSO VT <em>*</em></span>
+              <input type="text" name="codigo_vt" required></label>
+          </div>
+          <div class="parametro__acoes"><button class="btn btn--primary" type="submit">Gravar</button></div>
+        </form>
+        <section class="card parametro">
+          <h2 class="card__titulo">ITEMPROCESSO por colaborador</h2>
+          <p class="muted">Estes CPFs usam o código abaixo no lugar do código do tipo de importação (ex.: pró-labore).</p>
+          <div class="tipos-tabela tipos-tabela--cpf">
+            <div class="tipos-tabela__cabecalho"><span>Descrição</span><span>CPF</span><span>Código</span><span></span></div>
+            <div id="cpf-lista"></div>
+          </div>
+          <div class="parametro__acoes">
+            <button class="btn btn--ghost btn--sm" id="cpf-adicionar" type="button">+ Adicionar CPF</button>
+            <button class="btn btn--primary" id="cpf-salvar" type="button">Gravar</button>
+          </div>
+        </section>
+        <section class="card parametro" id="contas-empresas">
+          <h2 class="card__titulo">Banco e conta por empresa</h2>
+          <p class="muted">Conta pagadora de cada empresa no UAU: vai nas colunas <b>BANCO</b> e <b>CONTA</b> de todas as linhas da empresa
+            (e no processo). Empresa sem banco/conta aparece como aviso na IMPORTAÇÃO, sem impedir nada.</p>
+          <div class="tipos-tabela tipos-tabela--contas">
+            <div class="tipos-tabela__cabecalho"><span>Empresa UAU</span><span>Banco</span><span>Conta</span><span></span></div>
+            <div id="contas-lista"></div>
+          </div>
+          <div class="parametro__acoes">
+            <button class="btn btn--ghost btn--sm" id="conta-adicionar" type="button">+ Adicionar empresa</button>
+            <button class="btn btn--primary" id="contas-salvar" type="button">Gravar</button>
+          </div>
+        </section>
+        <form class="card parametro" id="form-processos">
+          <h2 class="card__titulo">Gerar processos no UAU</h2>
+          <p class="muted">Um processo de pagamento (GerarProcesso) por linha 100% OK da gravação. Enquanto o envio não estiver liberado, nada é enviado ao UAU.</p>
+          <p class="muted">Unidade do item sempre VB (verba); o CAP vem do cadastro do insumo no UAU. Tipo de emissão: o da linha
+            (colaborador Itaú = <b>Débito C/C</b>; demais = <b>Débito Eletrônico</b>).</p>
+          <label class="campo" title="GerarProcesso: rota padrão (o Doc. fiscal novo depende da aplicação fiscal no UAU). Integração XML: mesmo mecanismo da customização/planilha, o UAU cria o Doc. fiscal (GERARDOCFISCAL = 1, data = DTDOCFISCAL).">
+            <span>Rota de envio</span>
+            <select name="rota">
+              <option value="somente_gerarprocesso">Somente GerarProcesso (doc. fiscal na parcela)</option>
+              <option value="gerarprocesso">GerarProcesso + GerarNotaFiscal + Manutenção</option>
+              <option value="xml">Integração XML (igual à customização)</option>
+            </select></label>
+          <div class="parametro__campos">
+            <label class="campo" title="Rota GerarProcesso: valor fixo para o NumeroNota do documento fiscal (teste). Vazio = aleatório de 1 a 99 que o colaborador ainda não tem."><span>Nº do doc. fiscal (teste)</span>
+              <input type="text" name="numero_nota_teste" maxlength="30" placeholder="vazio = aleatório"></label>
+            <label class="campo" title="Aplicação fiscal enviada no GerarNotaFiscal (teste). Vazio = não envia."><span>Aplicação fiscal (teste)</span>
+              <input type="text" name="aplicacao_teste" maxlength="10" placeholder="vazio = não envia"></label>
+          </div>
+          <label class="campo-check"><input type="checkbox" name="liberado"> Envio ao UAU liberado</label>
+          <div class="parametro__acoes"><button class="btn btn--primary" type="submit">Gravar</button></div>
+        </form>
+      </div>
+    </section>
+  </template>
+
+  <script src="js/app.js?v=20261109d" type="module"></script>
+</body>
+</html>

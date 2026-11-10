@@ -1,0 +1,5 @@
+# Quebra de linha padronizada (o projeto é editado no Windows e publicado em Linux)
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.ico binary

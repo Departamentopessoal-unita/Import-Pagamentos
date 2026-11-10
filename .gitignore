@@ -1,0 +1,48 @@
+# ------------------------------------------------------------------
+# Importação de Pagamentos ERP UAU — o que NUNCA vai para o Git
+# ------------------------------------------------------------------
+
+# Banco local, backups e saídas (têm CPF, nome e valores de pagamento)
+data/
+*.sqlite3
+*.sqlite3-journal
+*.db
+_backup*/
+
+# Versões guardadas localmente (cópias do sistema)
+_versoes/
+
+# Credenciais: arquivo de acesso da UAU, chaves do Supabase e da Vercel
+.env
+.env.*
+!.env.exemplo
+*.pem
+*.key
+**/06 - Informações de Acesso/
+Instruções de Acesso.txt
+.vercel/
+
+# Planilhas e PDFs de dados reais (Empregados, Líquidos, Marka, Miraus, benefícios, extrações)
+*.xls
+*.xlsx
+*.xlsm
+*.pdf
+*.csv
+# ... exceto os modelos sem dados pessoais que o próprio sistema usa, se um dia houver:
+!backend/modelos/*.xlsx
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Editor, sistema e ferramentas
+.claude/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+~$*

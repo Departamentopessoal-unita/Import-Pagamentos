@@ -162,11 +162,13 @@ A coluna **Quem** indica se o passo é seu (contas, chaves, cliques nos painéis
 >   - todos os endereços vão para a função Python, que serve a API e as telas.
 > - Testado localmente: 111 testes. Na Vercel de verdade só dá para conferir no primeiro deploy (E4).
 >
-> **Antes do E1, confirmar:**
-> - A1: a API da UAU aceita acesso de qualquer IP?
-> - A2: o plano da Vercel.
->   - Hobby é só para uso pessoal.
->   - Os 300 s do Gerar Processos e de Encargos pedem o Fluid Compute, que é o padrão dos projetos novos.
+> **Decidido em 10/11/2026:**
+> - A1: a API da UAU aceita acesso de qualquer IP. Não precisa de IP fixo.
+> - A2: plano **Hobby**, por decisão do usuário. Ele já foi avisado de que os termos da Vercel o reservam a uso pessoal.
+> - Limites do Hobby que importam aqui:
+>   - até 300 s por chamada, com o Fluid Compute, que é o padrão;
+>   - 4,5 MB por envio de arquivo;
+>   - o repositório precisa ser de uma **conta pessoal** do GitHub. Repositório privado de **organização** só funciona no Pro.
 
 **Como fazer cada passo (Etapa E):**
 

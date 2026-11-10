@@ -33,6 +33,15 @@ def test_ler_acesso_pelas_variaveis_de_ambiente():
     try:
         os.environ.update(falsos)
         assert uau.ler_acesso() == falsos  # versão publicada: não precisa do arquivo da pasta 06
+        os.environ["UAU_LOGIN"] = "'USUARIO'"  # colado com as aspas do arquivo
+        assert uau.ler_acesso()["UAU_LOGIN"] == "USUARIO"
+        os.environ["UAU_BASE_URL"] = "https://servidor.exemplo/uauAPI'\nUAU_INTEGRATION_TOKEN='token-fake"
+        try:
+            uau.ler_acesso()
+            raise AssertionError("valor com duas linhas deve ser recusado com mensagem clara")
+        except uau.ErroUAU as erro:
+            assert "UAU_BASE_URL" in str(erro) and "token-fake" not in str(erro)  # nunca mostra o valor
+        os.environ["UAU_BASE_URL"] = falsos["UAU_BASE_URL"]
         os.environ["UAU_PASSWORD"] = ""
         assert uau.acesso_do_ambiente() is None  # faltando uma: volta para o arquivo
     finally:

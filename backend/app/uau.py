@@ -73,8 +73,20 @@ def _deadlock(texto: str) -> bool:
 # ---------------------------------------------------------------------------
 def acesso_do_ambiente() -> Optional[Dict[str, str]]:
     """Credenciais pelas variáveis de ambiente (versão publicada: painel da Vercel). None se faltar alguma."""
-    valores = {chave: os.environ.get(chave, "").strip() for chave in CHAVES_OBRIGATORIAS}
-    return valores if all(valores.values()) else None
+    valores = {}
+    for chave in CHAVES_OBRIGATORIAS:
+        valor = os.environ.get(chave, "").strip()
+        if len(valor) >= 2 and valor[0] == valor[-1] and valor[0] in "'\"":
+            valor = valor[1:-1].strip()  # colado com as aspas do arquivo da pasta 06
+        valores[chave] = valor
+    if not all(valores.values()):
+        return None
+    # Valor colado com mais de uma linha do arquivo (ex.: endereço + a linha do token): erro claro, sem mostrar valores.
+    quebradas = [c for c, v in valores.items() if any(ch in v for ch in "\r\n\t") or (c != "UAU_PASSWORD" and " " in v)]
+    if quebradas:
+        raise ErroUAU("Variável(is) da UAU com quebra de linha ou espaço no valor (" + ", ".join(quebradas) + "). "
+                      "Na Vercel, edite cada uma e deixe só o valor, numa linha, sem aspas.")
+    return valores
 
 
 def ler_acesso(caminho: Path = ACESSO_UAU_PATH) -> Dict[str, str]:

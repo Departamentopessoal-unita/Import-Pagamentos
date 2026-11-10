@@ -154,6 +154,50 @@ A coluna **Quem** indica se o passo é seu (contas, chaves, cliques nos painéis
 
 ### Etapa E — Vercel (publicação)
 
+> **Status em 10/11/2026:** E3 pronto.
+> - `api/index.py`: entrada da Vercel, que carrega o mesmo app do computador local.
+> - `vercel.json`:
+>   - região `gru1` (São Paulo);
+>   - `maxDuration` de 300 s;
+>   - todos os endereços vão para a função Python, que serve a API e as telas.
+> - Testado localmente: 111 testes. Na Vercel de verdade só dá para conferir no primeiro deploy (E4).
+>
+> **Antes do E1, confirmar:**
+> - A1: a API da UAU aceita acesso de qualquer IP?
+> - A2: o plano da Vercel.
+>   - Hobby é só para uso pessoal.
+>   - Os 300 s do Gerar Processos e de Encargos pedem o Fluid Compute, que é o padrão dos projetos novos.
+
+**Como fazer cada passo (Etapa E):**
+
+1. **E1 — Importar o projeto.**
+   - Na Vercel (time *departamento-pessoal-unita*), clique em **Add New › Project**.
+   - Escolha o repositório `Import-Pagamentos` e clique em **Import**. Se ele não aparecer, autorize o GitHub da Vercel a ver esse repositório.
+   - Em *Framework Preset*, escolha **Other**.
+   - Deixe *Root Directory*, *Build* e *Output* em branco ou no padrão.
+   - **Ainda não clique em Deploy:** abra antes *Environment Variables* (passo E2).
+2. **E2 — Variáveis.** Cole cada uma com o valor copiado do Supabase ou da pasta 06, direto no campo, sem passar por chat ou e-mail:
+
+   | Nome | De onde vem |
+   |---|---|
+   | `DATABASE_URL` | Supabase › **Connect** › *Transaction pooler* (porta **6543**), com a senha do banco no lugar de `[YOUR-PASSWORD]` |
+   | `SUPABASE_URL` | Supabase › Settings › API › *Project URL* |
+   | `SUPABASE_ANON_KEY` | Supabase › Settings › API › chave **anon / public** |
+   | `SUPABASE_SERVICE_ROLE_KEY` | Supabase › Settings › API › chave **service_role** (secreta; só para os convites) |
+   | `UAU_BASE_URL`, `UAU_INTEGRATION_TOKEN`, `UAU_LOGIN`, `UAU_PASSWORD` | Arquivo da pasta 06, os mesmos valores, sem as aspas |
+
+   Marque **Production** e **Preview** em todas. Depois clique em **Deploy**.
+3. **E4 — Primeiro teste, com o envio à UAU travado.**
+   - Abra o endereço que a Vercel mostrar.
+   - Deve aparecer a tela de login. Entre com o seu usuário admin.
+   - Confira Parâmetros: "Envio ao UAU liberado" deve estar **desmarcado**. O banco do Supabase ainda está vazio, e a cópia dos dados é a Etapa F.
+   - Se aparecer erro, me mande o print. Mande também o log em Vercel › Deployments › (o deploy) › **Logs**.
+4. **Supabase › Authentication › URL Configuration.**
+   - Em *Site URL*, coloque o endereço da Vercel.
+   - Em *Redirect URLs*, coloque o mesmo endereço com `/**` no fim.
+   - Sem isso, os links de convite e de "Esqueci minha senha" não voltam para o sistema.
+5. **E5 — Domínio.** Opcional, em Settings › Domains.
+
 | # | Quem | Passo |
 |---|---|---|
 | E1 | Você | Em Add New › Project, importar o repositório `Import-Pagamentos` (Framework: **Other**). |

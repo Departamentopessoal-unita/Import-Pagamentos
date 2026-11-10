@@ -1,10 +1,22 @@
 """Constantes do domínio: colunas da planilha IMPORTAÇÃO e padrões de preenchimento."""
 import os
+import tempfile
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parents[2]
-DATA_DIR = Path(os.environ.get("IMPORTACAO_DATA_DIR", BASE_DIR / "data"))
+# Pasta de trabalho (banco SQLite local, uploads temporários e extrações). Na Vercel só /tmp aceita gravação: lá
+# (variável VERCEL ou DATABASE_URL presentes) ela vai para a pasta temporária; os dados ficam no Supabase.
+_PUBLICADO = bool(os.environ.get("VERCEL") or os.environ.get("DATABASE_URL", "").strip())
+DATA_DIR = Path(os.environ.get("IMPORTACAO_DATA_DIR")
+                or (Path(tempfile.gettempdir()) / "importacao" if _PUBLICADO else BASE_DIR / "data"))
 DB_PATH = DATA_DIR / "importacao_v2.sqlite3"
+# Postgres (Supabase, pooler em modo transaction). Sem ela, o sistema usa o SQLite local acima.
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+# Login (Supabase Auth). Sem SUPABASE_URL e SUPABASE_ANON_KEY o sistema abre sem login, como no computador local.
+# A anon key é pública por natureza (vai para o navegador); a service role key fica só no servidor (convites).
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "").strip()
+SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 
 # Arquivo com os dados de acesso à API UAU. Fica fora da pasta do sistema (nunca copie para cá).
 ACESSO_UAU_PATH = Path(os.environ.get(

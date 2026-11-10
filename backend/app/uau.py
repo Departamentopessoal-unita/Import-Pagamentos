@@ -1,12 +1,14 @@
 """Conexão de leitura com a API UAU (Swagger).
 
 Regras:
-- As credenciais são lidas do arquivo de acesso em tempo de execução. Nunca são copiadas para o sistema,
+- As credenciais são lidas em tempo de execução (variáveis de ambiente na versão publicada; arquivo de acesso da
+  pasta 06 no computador local). Nunca são copiadas para o sistema,
   gravadas em banco, enviadas ao navegador ou escritas em log.
 - Somente rotas de consulta são permitidas (Consultar, Obter, Buscar, Exportar, Retornar, Listar).
 - O token de sessão vale por 59 minutos e é guardado somente em memória.
 """
 import json
+import os
 import ssl
 import threading
 import time
@@ -69,8 +71,19 @@ def _deadlock(texto: str) -> bool:
 # ---------------------------------------------------------------------------
 # Arquivo de acesso
 # ---------------------------------------------------------------------------
+def acesso_do_ambiente() -> Optional[Dict[str, str]]:
+    """Credenciais pelas variáveis de ambiente (versão publicada: painel da Vercel). None se faltar alguma."""
+    valores = {chave: os.environ.get(chave, "").strip() for chave in CHAVES_OBRIGATORIAS}
+    return valores if all(valores.values()) else None
+
+
 def ler_acesso(caminho: Path = ACESSO_UAU_PATH) -> Dict[str, str]:
-    """Lê KEY=VALUE do arquivo de acesso, removendo as aspas que envolvem cada valor."""
+    """Credenciais da API UAU. Na versão publicada vêm das variáveis de ambiente; no computador local, do arquivo
+    da pasta '06 - Informações de Acesso' (KEY=VALUE, sem as aspas que envolvem cada valor)."""
+    if caminho == ACESSO_UAU_PATH:
+        do_ambiente = acesso_do_ambiente()
+        if do_ambiente:
+            return do_ambiente
     if BASE_DIR.resolve() in caminho.resolve().parents:
         raise ErroUAU("O arquivo de acesso não pode ficar dentro da pasta do sistema.")
     if not caminho.is_file():
@@ -414,23 +427,51 @@ def _trava_da(chave: Any) -> threading.Lock:
         return _travas_chave.setdefault(chave, threading.Lock())
 
 
+def sem_segundo_plano() -> bool:
+    """Versão publicada (Vercel): nada roda depois da resposta, então não há atualização em segundo plano. O cache
+    em memória vale só para a instância; o compartilhado fica no banco (tabela uau_cache)."""
+    from . import db
+    return db.POSTGRES
+
+
+def _chave_texto(chave: Tuple[str, str]) -> str:
+    return f"{chave[0]}|{chave[1]}"
+
+
 def _com_cache(chave: Tuple[str, str], buscar: Callable[[], Any], atualizar: bool = False,
                idade_maxima: float = IDADE_MAXIMA_CACHE_SEGUNDOS) -> Any:
-    """Valor da consulta pelo cache (ver IDADE_MAXIMA_CACHE_SEGUNDOS). atualizar=True consulta na hora."""
+    """Valor da consulta pelo cache (ver IDADE_MAXIMA_CACHE_SEGUNDOS). atualizar=True consulta na hora.
+    Versão publicada: o cache também fica no banco e, vencido, é atualizado na hora (sem segundo plano); se a UAU
+    não responder, vale o que está guardado até a idade máxima."""
+    from . import db
+    publicado = sem_segundo_plano()
     guardado = _cache.get(chave)
+    if guardado is None and publicado and not atualizar:
+        guardado = db.cache_uau_ler([_chave_texto(chave)]).get(_chave_texto(chave))
+        if guardado:
+            _cache[chave] = guardado
     idade = time.time() - guardado[0] if guardado else None
     if guardado and not atualizar and idade < idade_maxima:
-        if idade >= VALIDADE_CACHE_SEGUNDOS:
+        if idade < VALIDADE_CACHE_SEGUNDOS:
+            return guardado[1]
+        if not publicado:
             _atualizar_em_segundo_plano(chave, buscar, lambda valor: _cache.__setitem__(chave, (time.time(), valor)))
-        return guardado[1]
+            return guardado[1]
     # Várias telas pedindo a mesma consulta ao mesmo tempo: só uma vai à UAU, as outras esperam o resultado.
     pedido = time.time()
     with _trava_da(chave):
-        guardado = _cache.get(chave)
-        if guardado and guardado[0] >= pedido:
-            return guardado[1]
-        valor = buscar()
+        recente = _cache.get(chave)
+        if recente and recente[0] >= pedido:
+            return recente[1]
+        try:
+            valor = buscar()
+        except ErroUAU:
+            if publicado and guardado and not atualizar and idade < idade_maxima:
+                return guardado[1]  # UAU fora: segue com o guardado (ainda dentro da idade máxima)
+            raise
         _cache[chave] = (time.time(), valor)
+        if publicado:
+            db.cache_uau_gravar({_chave_texto(chave): valor})
         return valor
 
 
@@ -485,6 +526,11 @@ def pessoas_por_cpf(cpfs: List[str]) -> Dict[str, List[Dict[str, Any]]]:
     O filtro é montado só com CPFs de 11 dígitos, nunca com texto livre.
     """
     validos = sorted({c for c in cpfs if isinstance(c, str) and len(c) == 11 and c.isdigit()})
+    publicado = sem_segundo_plano()
+    if publicado:  # o que outra instância já consultou está no banco
+        from . import db
+        for chave, guardado in db.cache_uau_ler([f"pessoa|{c}" for c in validos if c not in _pessoas]).items():
+            _pessoas[chave.split("|", 1)[1]] = guardado
     agora = time.time()
 
     def idade(c: str) -> float:
@@ -496,10 +542,15 @@ def pessoas_por_cpf(cpfs: List[str]) -> Dict[str, List[Dict[str, Any]]]:
     faltam = [c for c in validos if idade(c) >= IDADE_MAXIMA_CACHE_SEGUNDOS
               or (not _pessoas[c][1] and idade(c) >= PESSOAS_SEM_CADASTRO_SEGUNDOS)]
     vencidos = [c for c in validos if c not in faltam and idade(c) >= VALIDADE_PESSOAS_SEGUNDOS]
+    if publicado:  # sem segundo plano: os vencidos também são consultados agora
+        faltam, vencidos = faltam + vencidos, []
     lotes = [faltam[i:i + LOTE_CPFS] for i in range(0, len(faltam), LOTE_CPFS)]
     with ThreadPoolExecutor(max_workers=3) as execucao:  # lotes de CPFs em paralelo
         for achados in execucao.map(_consultar_cpfs, lotes):
             _guardar_pessoas(achados)
+            if publicado:
+                from . import db
+                db.cache_uau_gravar({f"pessoa|{c}": lista for c, lista in achados.items()})
     if vencidos:
         _atualizar_em_segundo_plano(("pessoas", ",".join(vencidos)), lambda: _consultar_cpfs(vencidos), _guardar_pessoas)
     return {c: _pessoas[c][1] for c in validos}

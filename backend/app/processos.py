@@ -448,8 +448,7 @@ def situacao(id_registro: int) -> Dict[str, Any]:
                        "incompleto": _incompleto(p, rota)})
     contagem = {s: sum(1 for l in linhas if l["situacao"] == s) for s in ("pendente", "enviando", "gerado", "erro", "integrado")}
     contagem["incompleto"] = sum(1 for l in linhas if l["incompleto"])
-    with _trava:
-        andamento = dict(_em_andamento[id_registro]) if id_registro in _em_andamento else None
+    andamento = _andamento(id_registro)
     parametros = db.obter_processos_uau()
     return {"id": id_registro, "tipo": registro["tipo"], "competencia": registro["competencia"],
             "linhas": linhas, "contagem": contagem, "andamento": andamento,
@@ -466,8 +465,12 @@ def iniciar(id_registro: int, numeros: Optional[List[int]] = None) -> Dict[str, 
     log = db.processos_da_gravacao(id_registro)
     rota = db.obter_processos_uau().get("rota")
     # Linha da 1ª versão da rota XML ("Integrado no UAU"): é fila de integração, não envio interrompido.
+    em_curso = _andamento(id_registro)
+    if em_curso:
+        raise ProcessoRecusado("O envio desta gravação já está em andamento" + (
+            " (pausado: use Continuar ou Cancelar)." if em_curso.get("pausado") else "."))
     if any(p["situacao"] == "enviando" and not str(p.get("mensagem") or "").startswith("Integrado no UAU")
-           for p in log.values()) and id_registro not in _em_andamento:
+           for p in log.values()):
         raise ProcessoRecusado("Há linha com envio interrompido (situação 'Conferir no UAU'). Confira no UAU se o "
                                "processo foi criado antes de reenviar.")
     # Sem processo (pendente/erro): gera tudo. Processo gerado sem documento fiscal ou observação: só completa.
@@ -489,20 +492,26 @@ def iniciar(id_registro: int, numeros: Optional[List[int]] = None) -> Dict[str, 
         raise ProcessoRecusado(f"Há linha(s) com vencimento já passado ({datas}): não se envia pagamento vencido. "
                                f"Informe a nova data {onde}.")
     parametros = _parametros_validos(fila)
+    if passo_a_passo():
+        # Versão publicada: a fila fica no banco e a tela pede uma linha por vez (POST .../processos/proxima).
+        estado = {"total": len(fila), "feitos": 0, "fila": [l["NUMERO"] for l in fila], "caps": parametros["caps"],
+                  "lote": lote_do_envio(), "usados": {}, "parar": False, "em_curso": None, "desde": None}
+        if not db.criar_config(_chave_envio(id_registro), estado):
+            raise ProcessoRecusado("O envio desta gravação já está em andamento.")
+        return situacao(id_registro)
     with _trava:
         if id_registro in _em_andamento:
             raise ProcessoRecusado("O envio desta gravação já está em andamento.")
         _em_andamento[id_registro] = {"total": len(fila), "feitos": 0}
-    threading.Thread(target=_enviar, args=(id_registro, fila, parametros, log), daemon=True).start()
+    threading.Thread(target=_enviar_em_segundo_plano, args=(id_registro, fila, parametros, log), daemon=True).start()
     return situacao(id_registro)
 
 
 def conferir_no_uau(id_registro: int) -> Dict[str, int]:
     """Confere na UAU (ConsultarProcessos, só leitura) se os processos marcados como gerados ainda existem.
     Processo excluído no UAU libera a linha (volta a pendente) para um novo envio."""
-    with _trava:
-        if id_registro in _em_andamento:
-            return {"verificados": 0, "liberados": 0, "confirmados": 0, "recuperados": 0}
+    if _andamento(id_registro):
+        return {"verificados": 0, "liberados": 0, "confirmados": 0, "recuperados": 0}
     registro = db.obter_historico(id_registro)
     if registro is None:
         raise ProcessoRecusado("Gravação não encontrada no Histórico.")
@@ -634,9 +643,8 @@ def _localizar_integrados(id_registro: int, linhas: Dict[int, Dict[str, Any]]) -
 def resolver_interrompida(id_registro: int, numero: int, numero_processo: Optional[int]) -> Dict[str, Any]:
     """Linha que ficou 'enviando' (o sistema caiu durante a chamada): o usuário conferiu no UAU e informa o
     número do processo criado, ou que nada foi criado (a linha volta a ficar pendente)."""
-    with _trava:
-        if id_registro in _em_andamento:
-            raise ProcessoRecusado("Aguarde o fim do envio em andamento.")
+    if _andamento(id_registro):
+        raise ProcessoRecusado("Aguarde o fim do envio em andamento.")
     if (db.processos_da_gravacao(id_registro).get(numero) or {}).get("situacao") != "enviando":
         raise ProcessoRecusado("Só linhas com envio interrompido podem ser resolvidas assim.")
     if numero_processo:
@@ -690,14 +698,37 @@ MENSAGEM_PAUSADO = ("Não enviada: a UAU ficou indisponível durante o envio e e
                     "Clique em Gerar de novo em alguns minutos.")
 
 
+class _Parar:
+    """Mesmo uso do threading.Event (set/is_set), guardado no estado do envio passo a passo."""
+
+    def __init__(self, ligado: bool = False):
+        self.ligado = ligado
+
+    def set(self) -> None:
+        self.ligado = True
+
+    def is_set(self) -> bool:
+        return self.ligado
+
+
+def _contar_em_memoria(id_registro: int) -> None:
+    with _trava:
+        if id_registro in _em_andamento:
+            _em_andamento[id_registro]["feitos"] += 1
+
+
 def _enviar(id_registro: int, fila: List[Dict[str, Any]], parametros: Dict[str, Any],
-            log: Dict[int, Dict[str, Any]]) -> None:
+            log: Dict[int, Dict[str, Any]], usados: Optional[Dict[tuple, set]] = None, lote: Optional[str] = None,
+            parar: Any = None, contar: Any = None) -> None:
+    """Envia as linhas da fila, uma por vez. No sistema local roda numa thread com a fila inteira; na versão
+    publicada (passo a passo) recebe uma linha por chamada e o estado (usados, lote, parar) vem do banco."""
     # Números de documento já usados por (empresa, fornecedor): os do UAU + os sorteados neste envio.
-    usados: Dict[tuple, set] = {}
+    usados = {} if usados is None else usados
     # Rota XML: todas as linhas deste envio vão no mesmo lote, para confirmar uma vez só no UAU.
-    lote = lote_do_envio()
+    lote = lote or lote_do_envio()
     # A UAU ficou indisponível no meio do envio: as linhas seguintes não são enviadas (ficam pendentes).
-    parar = threading.Event()
+    parar = parar if parar is not None else threading.Event()
+    contar = contar or (lambda: _contar_em_memoria(id_registro))
     todas = {l["NUMERO"]: l for l in (db.obter_historico(id_registro) or {}).get("linhas", [])}
 
     def gerar_seguro(linha: Dict[str, Any], corpo: Dict[str, Any]) -> Dict[str, Any]:
@@ -837,8 +868,7 @@ def _enviar(id_registro: int, fila: List[Dict[str, Any]], parametros: Dict[str, 
         if parar.is_set():
             if anterior.get("situacao") != "gerado":
                 db.registrar_processo(id_registro, numero, "pendente", None, MENSAGEM_PAUSADO)
-            with _trava:
-                _em_andamento[id_registro]["feitos"] += 1
+            contar()
             return
         try:
             if anterior.get("situacao") == "gerado":
@@ -852,13 +882,11 @@ def _enviar(id_registro: int, fila: List[Dict[str, Any]], parametros: Dict[str, 
                 db.registrar_processo(id_registro, numero, "enviando")
                 if parametros.get("rota") == "xml":
                     enviar_por_xml(linha)
-                    with _trava:
-                        _em_andamento[id_registro]["feitos"] += 1
+                    contar()
                     return
                 if parametros.get("rota") == "somente_gerarprocesso":
                     enviar_somente_gerarprocesso(linha)
-                    with _trava:
-                        _em_andamento[id_registro]["feitos"] += 1
+                    contar()
                     return
                 # Caminho A (decisão 10/2026): GerarProcesso cria o processo no contas a pagar; em seguida o
                 # GerarNotaFiscal cria o Doc. fiscal novo (número aleatório que o colaborador ainda não tem, data =
@@ -897,13 +925,135 @@ def _enviar(id_registro: int, fila: List[Dict[str, Any]], parametros: Dict[str, 
                 parar.set()
             db.registrar_complemento(id_registro, numero, anterior.get("numero_nota"), bool(anterior.get("observacao_ok")),
                                      f"Processo criado; não foi possível completar: {erro}"[:500])
-        with _trava:
-            _em_andamento[id_registro]["feitos"] += 1
+        contar()
 
+    # Cada linha é um processo independente, enviado um por vez (PROCESSOS_EM_PARALELO), cada um com o seu registro.
+    with ThreadPoolExecutor(max_workers=PROCESSOS_EM_PARALELO) as execucao:
+        list(execucao.map(enviar_linha, fila))
+
+
+def _enviar_em_segundo_plano(id_registro: int, fila: List[Dict[str, Any]], parametros: Dict[str, Any],
+                             log: Dict[int, Dict[str, Any]]) -> None:
+    """Sistema local: a fila inteira numa thread; a tela acompanha pelo andamento em memória."""
     try:
-        # Cada linha é um processo independente, enviado um por vez (PROCESSOS_EM_PARALELO), cada um com o seu registro.
-        with ThreadPoolExecutor(max_workers=PROCESSOS_EM_PARALELO) as execucao:
-            list(execucao.map(enviar_linha, fila))
+        _enviar(id_registro, fila, parametros, log)
     finally:
         with _trava:
             _em_andamento.pop(id_registro, None)
+
+
+# ---------------------------------------------------------------------------
+# Envio passo a passo (versão publicada: a Vercel não mantém thread viva depois da resposta)
+# ---------------------------------------------------------------------------
+# A fila fica no banco (configuracoes "envio_processos:<id>") e a tela pede uma linha por vez. Só uma requisição
+# envia de cada vez: a linha é "reservada" com troca atômica do estado. Reserva mais antiga que o tempo máximo de
+# uma requisição = a função caiu no meio; a linha ficou "enviando" (Conferir no UAU) e a fila segue.
+SEGUNDOS_RESERVA_VENCIDA = 330
+# None = automático (passo a passo só na versão publicada, com Postgres). Os testes forçam True/False.
+FORCAR_PASSO_A_PASSO: Optional[bool] = None
+
+
+def passo_a_passo() -> bool:
+    return db.POSTGRES if FORCAR_PASSO_A_PASSO is None else FORCAR_PASSO_A_PASSO
+
+
+def _chave_envio(id_registro: int) -> str:
+    return f"envio_processos:{int(id_registro)}"
+
+
+def _estado_envio(id_registro: int) -> Optional[Dict[str, Any]]:
+    return db.obter_config(_chave_envio(id_registro))
+
+
+def _reserva_vale(estado: Dict[str, Any]) -> bool:
+    desde = estado.get("desde")
+    return bool(estado.get("em_curso") is not None and desde
+                and (datetime.now() - datetime.fromisoformat(desde)).total_seconds() < SEGUNDOS_RESERVA_VENCIDA)
+
+
+def _andamento(id_registro: int) -> Optional[Dict[str, Any]]:
+    """{total, feitos} do envio em curso desta gravação (None se não há). Passo a passo: mais "pausado" (ninguém
+    enviando agora; a tela que começou saiu) — a tela oferece Continuar ou Cancelar."""
+    if passo_a_passo():
+        estado = _estado_envio(id_registro)
+        if not estado:
+            return None
+        return {"total": estado["total"], "feitos": estado["feitos"], "passo_a_passo": True,
+                "pausado": not _reserva_vale(estado)}
+    with _trava:
+        return dict(_em_andamento[id_registro]) if id_registro in _em_andamento else None
+
+
+def _usados_para_json(usados: Dict[tuple, set]) -> Dict[str, List[int]]:
+    return {f"{e}:{f}": sorted(v) for (e, f), v in usados.items()}
+
+
+def _usados_do_json(dados: Dict[str, List[int]]) -> Dict[tuple, set]:
+    return {tuple(int(x) for x in k.split(":")): set(v) for k, v in (dados or {}).items()}
+
+
+def proxima_linha(id_registro: int) -> Dict[str, Any]:
+    """Passo a passo: envia a próxima linha da fila (uma) e devolve a situação atualizada. Se a UAU caiu (parar),
+    as linhas que sobraram voltam para pendente de uma vez, como no envio local."""
+    estado = _estado_envio(id_registro)
+    if not estado:
+        return situacao(id_registro)
+    if _reserva_vale(estado):  # outra requisição (outra aba) está enviando agora
+        return situacao(id_registro)
+    fila = list(estado["fila"])
+    if estado.get("em_curso") is not None and fila and fila[0] == estado["em_curso"]:
+        fila = fila[1:]  # reserva vencida: a linha ficou "enviando" (Conferir no UAU); não reenvia às cegas
+        estado_base = {**estado, "fila": fila, "feitos": estado["feitos"] + 1, "em_curso": None, "desde": None}
+        if not db.trocar_config(_chave_envio(id_registro), estado, estado_base):
+            return situacao(id_registro)
+        estado = estado_base
+    if not fila:
+        db.remover_config_se_igual(_chave_envio(id_registro), estado)
+        return situacao(id_registro)
+    numero = fila[0]
+    reservado = {**estado, "em_curso": numero, "desde": datetime.now().isoformat(timespec="seconds")}
+    if not db.trocar_config(_chave_envio(id_registro), estado, reservado):
+        return situacao(id_registro)  # outra requisição pegou a mesma linha antes
+
+    cfg = db.obter_processos_uau()
+    if not cfg.get("liberado"):  # o admin travou o envio no meio: para aqui; o que falta continua pendente
+        db.remover_config_se_igual(_chave_envio(id_registro), reservado)
+        raise ProcessoRecusado("O envio ao UAU foi travado em Parâmetros. As linhas que faltavam continuam pendentes.")
+    registro = db.obter_historico(id_registro) or {}
+    linhas = {l["NUMERO"]: l for l in registro.get("linhas", [])}
+    parametros = {**cfg, "caps": estado["caps"]}
+    usados = _usados_do_json(estado.get("usados"))
+    parar = _Parar(bool(estado.get("parar")))
+
+    def enviar(n: int) -> None:
+        if n in linhas:
+            _enviar(id_registro, [linhas[n]], parametros, db.processos_da_gravacao(id_registro), usados=usados,
+                    lote=estado.get("lote"), parar=parar, contar=lambda: None)
+
+    feitas = [numero]
+    try:
+        enviar(numero)
+        if parar.is_set():
+            # A UAU caiu: as linhas que sobraram voltam para pendente agora (com parar ligado, não chamam a UAU).
+            for n in fila[1:]:
+                enviar(n)
+            feitas = fila
+    finally:
+        restante = [n for n in fila if n not in feitas]
+        novo = {**reservado, "fila": restante, "feitos": reservado["feitos"] + len(feitas),
+                "usados": _usados_para_json(usados), "parar": parar.is_set(), "em_curso": None, "desde": None}
+        if restante:
+            db.trocar_config(_chave_envio(id_registro), reservado, novo)
+        else:
+            db.remover_config_se_igual(_chave_envio(id_registro), reservado)
+    return situacao(id_registro)
+
+
+def cancelar_envio(id_registro: int) -> Dict[str, Any]:
+    """Passo a passo: desiste das linhas que ainda não foram enviadas (continuam pendentes para um novo Gerar)."""
+    estado = _estado_envio(id_registro)
+    if estado and _reserva_vale(estado):
+        raise ProcessoRecusado("Uma linha está sendo enviada agora. Aguarde alguns segundos e tente de novo.")
+    if estado:
+        db.remover_config_se_igual(_chave_envio(id_registro), estado)
+    return situacao(id_registro)

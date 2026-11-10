@@ -79,9 +79,9 @@ A coluna **Quem** indica se o passo é seu (contas, chaves, cliques nos painéis
 > - Varredura dos 41 arquivos que vão para o Git: nenhum CPF, segredo, e-mail, endereço da UAU ou nome de colaborador.
 > - O sistema local continua igual e os 90 testes passam.
 >
-> **Pendente:**
-> - O repositório `Import-Pagamentos` está **público**: trocar para **privado** antes do primeiro envio.
-> - Instalar o Git e fazer o primeiro `push`.
+> **Concluída em 10/11/2026:**
+> - Repositório trocado para **privado**.
+> - Git instalado e primeiro `push` feito: 1 commit ("Versão inicial"), 41 arquivos, branch `main`.
 
 | # | Quem | Passo |
 |---|---|---|
@@ -92,6 +92,13 @@ A coluna **Quem** indica se o passo é seu (contas, chaves, cliques nos painéis
 | B5 | Nós | Combinar a regra: `main` = produção; cada mudança em uma branch própria, que a Vercel publica como prévia antes de ir para produção. |
 
 ### Etapa C — Supabase (banco, login e permissões)
+
+> **Status em 10/11/2026:** Etapa C concluída.
+> - *Migrations* rodadas no Supabase.
+> - Login só por convite.
+> - Hook `perfil_no_token` ativo.
+> - Primeiro usuário admin criado.
+> - As *migrations* também foram testadas num Postgres local: são repetíveis, RLS fecha os dados para o navegador e o hook põe o papel no token.
 
 | # | Quem | Passo |
 |---|---|---|
@@ -104,6 +111,36 @@ A coluna **Quem** indica se o passo é seu (contas, chaves, cliques nos painéis
 | C7 | Você | Copiar de Settings › Database a *connection string* do **pooler** (modo *transaction*, porta 6543). |
 
 ### Etapa D — Mudanças no código (comportamento igual ao de hoje)
+
+> **Status em 10/11/2026:**
+> - **D1 feito:** `db.py` funciona com SQLite (sem `DATABASE_URL`, o sistema local de hoje) ou Postgres (com `DATABASE_URL`). Teste novo `test_db.py` passa nos dois bancos.
+> - **D2 feito:** credenciais da UAU pelas variáveis `UAU_*` quando existem; senão, pelo arquivo da pasta 06.
+> - **D3 feito:** login e permissões.
+>   - Tela de login com "Esqueci minha senha" e criação de senha pelo link do convite.
+>   - Token conferido no Supabase e papel lido da tabela `perfis` em toda chamada. Mudar o papel ou desativar alguém vale em até 1 minuto.
+>   - Visualizador: só leitura. Na tela não aparecem "Inserção de Arquivos" nem botões de gravar.
+>   - Liberar o envio à UAU: só o admin.
+>   - Parâmetros › Usuários (admin): trocar papel, ativar/desativar e convidar. O convite precisa de `SUPABASE_SERVICE_ROLE_KEY`.
+>   - Auditoria: `gravado_por`, `enviado_por`, `criado_por` e `atualizado_por` gravados no Postgres.
+>   - No computador local (sem `SUPABASE_URL`) nada muda: o sistema abre sem login.
+> - 102 testes passando no SQLite, mais o teste de banco no Postgres.
+> - Teste de ponta a ponta com Postgres local e um Supabase Auth simulado: login, recusa de senha errada, 401/403 por papel, convite com criação de senha, último admin protegido.
+> - **D4 feito:** Gerar Processos sem thread na versão publicada.
+>   - A fila fica no banco (`configuracoes`, chave `envio_processos:<id>`) e a tela pede uma linha por vez (`POST .../processos/proxima`).
+>   - Cada linha é "reservada" com troca atômica: duas abas nunca enviam a mesma linha.
+>   - Se a função cair no meio, a linha fica "Conferir no UAU" e a fila segue, sem reenviar às cegas.
+>   - Fechar a tela pausa o envio; ao voltar aparecem **Continuar envio** e **Cancelar o restante**.
+>   - UAU fora do ar devolve o resto como pendente. Envio travado no meio pelo admin para na hora.
+>   - No computador local continua a thread de sempre.
+> - **D5 feito:** cache da UAU na versão publicada.
+>   - Fica também na tabela `uau_cache`, compartilhado entre as instâncias da Vercel.
+>   - Vencido, é atualizado na hora, sem segundo plano. Com a UAU fora, vale o guardado até a idade máxima.
+>   - O aquecimento ao iniciar só existe no local.
+> - 109 testes no SQLite e 11 no Postgres.
+> - Na tela, testado com Postgres e login simulados e a UAU desligada de propósito: envio pausado, Continuar, trava do admin e fila até o fim.
+> - **D6 em parte:** na versão publicada, uploads temporários e extrações vão para `/tmp`.
+>   - Falta: envio de arquivo acima de 4,5 MB pelo Storage do Supabase, só se algum arquivo real passar disso.
+> - Próximo: Etapa E (`vercel.json`, `api/index.py`, variáveis na Vercel).
 
 | # | Quem | Passo |
 |---|---|---|

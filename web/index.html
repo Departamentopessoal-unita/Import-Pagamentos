@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261110d">
+  <link rel="stylesheet" href="css/styles.css?v=20261110e">
 </head>
 <body>
   <header class="topbar">
@@ -26,8 +26,49 @@
         <a href="#/historico" data-rota="historico">Histórico</a>
         <a href="#/parametros" data-rota="parametros">Parâmetros</a>
       </nav>
+      <div class="usuario" id="usuario" hidden>
+        <span class="usuario__nome" id="usuario-nome"></span>
+        <span class="usuario__papel" id="usuario-papel"></span>
+        <button class="usuario__sair" id="usuario-sair" type="button" data-leitura>Sair</button>
+      </div>
     </div>
   </header>
+
+  <!-- Login (só na versão publicada; no computador local o sistema abre direto) -->
+  <div class="login" id="tela-login" hidden>
+    <div class="login__caixa">
+      <img src="assets/logo-unita-white.png" alt="Unità Engenharia" class="login__logo">
+      <h1 class="login__titulo">Importação de Pagamentos <span class="brand__sub">ERP UAU</span></h1>
+
+      <form id="form-login" class="login__form" novalidate>
+        <label class="campo"><span>E-mail</span>
+          <input type="email" name="email" autocomplete="username" required></label>
+        <label class="campo"><span>Senha</span>
+          <input type="password" name="senha" autocomplete="current-password" required></label>
+        <button class="btn btn--primary btn--grande" type="submit" data-leitura>Entrar</button>
+        <button class="login__link" type="button" id="login-esqueci" data-leitura>Esqueci minha senha</button>
+      </form>
+
+      <form id="form-senha" class="login__form" novalidate hidden>
+        <p class="muted" id="senha-explicacao">Crie sua senha para entrar no sistema.</p>
+        <label class="campo"><span>Nova senha</span>
+          <input type="password" name="senha" autocomplete="new-password" minlength="8" required></label>
+        <label class="campo"><span>Repita a senha</span>
+          <input type="password" name="confirmacao" autocomplete="new-password" minlength="8" required></label>
+        <button class="btn btn--primary btn--grande" type="submit" data-leitura>Salvar senha e entrar</button>
+      </form>
+
+      <form id="form-esqueci" class="login__form" novalidate hidden>
+        <p class="muted">Informe seu e-mail: você recebe um link para criar uma senha nova.</p>
+        <label class="campo"><span>E-mail</span>
+          <input type="email" name="email" autocomplete="username" required></label>
+        <button class="btn btn--primary btn--grande" type="submit" data-leitura>Enviar link</button>
+        <button class="login__link" type="button" id="esqueci-voltar" data-leitura>Voltar para o login</button>
+      </form>
+
+      <p class="login__mensagem" id="login-mensagem" role="alert" hidden></p>
+    </div>
+  </div>
 
   <main class="container" id="app" tabindex="-1">
     <p class="carregando">Carregando…</p>
@@ -301,12 +342,37 @@
               <input type="text" name="aplicacao_teste" maxlength="10" placeholder="vazio = não envia"></label>
           </div>
           <label class="campo-check"><input type="checkbox" name="liberado"> Envio ao UAU liberado</label>
+          <p class="muted" data-so-admin-aviso hidden>Liberar ou travar o envio é só para o administrador.</p>
           <div class="parametro__acoes"><button class="btn btn--primary" type="submit">Gravar</button></div>
         </form>
+        <section class="card parametro parametro--largo" id="card-usuarios" hidden>
+          <h2 class="card__titulo">Usuários</h2>
+          <p class="muted"><b>Visualizador</b>: consulta telas e baixa extrações. <b>Importador</b>: envia arquivos, preenche,
+            grava e gera processos. <b>Administrador</b>: tudo isso, mais usuários e a liberação do envio ao UAU.</p>
+          <div class="tabela-wrap">
+            <table class="tabela tabela--usuarios">
+              <thead><tr><th>E-mail</th><th>Nome</th><th>Papel</th><th>Ativo</th><th></th></tr></thead>
+              <tbody id="usuarios-lista"></tbody>
+            </table>
+          </div>
+          <form class="usuarios-convite" id="form-convite" novalidate>
+            <label class="campo"><span>E-mail <em>*</em></span><input type="email" name="email" required></label>
+            <label class="campo"><span>Nome</span><input type="text" name="nome" maxlength="120"></label>
+            <label class="campo"><span>Papel</span>
+              <select name="papel">
+                <option value="visualizador">Visualizador</option>
+                <option value="importador">Importador</option>
+                <option value="admin">Administrador</option>
+              </select></label>
+            <button class="btn btn--primary" type="submit">Convidar</button>
+          </form>
+          <p class="muted" id="convite-indisponivel" hidden>Para convidar pelo sistema, falta a variável SUPABASE_SERVICE_ROLE_KEY
+            na Vercel. Enquanto isso, convide em Supabase › Authentication › Users; a pessoa aparece aqui como visualizador.</p>
+        </section>
       </div>
     </section>
   </template>
 
-  <script src="js/app.js?v=20261109d" type="module"></script>
+  <script src="js/app.js?v=20261110e" type="module"></script>
 </body>
 </html>

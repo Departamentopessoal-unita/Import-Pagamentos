@@ -1,13 +1,20 @@
-"""Persistência em SQLite: valores da contabilidade, DE/PARA, classificação dos colaboradores,
-preenchimentos do ciclo e lotes de importação. Os cadastros do ERP vêm da API da UAU."""
+"""Persistência: valores da contabilidade, DE/PARA, classificação dos colaboradores, preenchimentos do ciclo e
+lotes de importação. Os cadastros do ERP vêm da API da UAU.
+
+Dois bancos, o mesmo código:
+  • SQLite (data/importacao_v2.sqlite3) quando a variável DATABASE_URL não existe — o sistema local de hoje;
+  • Postgres (Supabase) quando DATABASE_URL existe — a versão publicada. As tabelas vêm de supabase/migrations.
+O SQL daqui é escrito no formato que os dois aceitam (ON CONFLICT, RETURNING); só os "?" viram "%s" no Postgres."""
 import json
 import sqlite3
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from .config import (BENEFICIOS_PADRAO, CONTAS_EMPRESAS_PADRAO, DB_PATH, ESTAGIARIO_PADRAO, ITEMPROCESSO_POR_CPF_PADRAO, MARKA, MIRAUS,
-                     MES_PLANEJAMENTO_PADRAO, PROCESSOS_UAU_PADRAO, TIPOS_LANCAMENTO_PADRAO)
+from .config import (BENEFICIOS_PADRAO, CONTAS_EMPRESAS_PADRAO, DATABASE_URL, DB_PATH, ESTAGIARIO_PADRAO,
+                     ITEMPROCESSO_POR_CPF_PADRAO, MARKA, MIRAUS, MES_PLANEJAMENTO_PADRAO, PROCESSOS_UAU_PADRAO,
+                     TIPOS_LANCAMENTO_PADRAO)
 from .parsers import BASE_CONTABILIDADE_EXTERNA, MIRAUS_COD_EMPRESA, chave_beneficio, normalizar
 
 SCHEMA = """
@@ -171,15 +178,110 @@ PREENCHIMENTOS_PADRAO = {
 }
 
 
+POSTGRES = bool(DATABASE_URL)
+_pool = None
+# Usuário logado na requisição em curso (id do Supabase Auth). Preenchido pelo servidor; vazio no sistema local.
+usuario_atual: ContextVar[Optional[str]] = ContextVar("usuario_atual", default=None)
+
+
+def _auditoria(coluna: str) -> Tuple[str, str, tuple]:
+    """Trecho de INSERT para gravar quem fez a ação (só no Postgres, que tem as colunas de auditoria):
+    (", coluna", ", ?", (id,)) ou vazio."""
+    if POSTGRES:
+        return f", {coluna}", ", ?", (usuario_atual.get(),)
+    return "", "", ()
+
+
+def _agora() -> str:
+    """Data/hora no horário de Brasília (na Vercel o relógio do servidor é UTC)."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/Sao_Paulo")).replace(tzinfo=None).isoformat(timespec="seconds")
+    except Exception:  # Windows sem a base de fusos: o relógio local já é o de Brasília
+        return datetime.now().isoformat(timespec="seconds")
+
+
+def _json(valor: Any) -> Any:
+    """Parâmetro de coluna JSON: texto no SQLite, jsonb no Postgres."""
+    texto = json.dumps(valor, ensure_ascii=False, default=str)
+    if POSTGRES:
+        from psycopg.types.json import Jsonb
+        return Jsonb(json.loads(texto), dumps=lambda v: json.dumps(v, ensure_ascii=False))
+    return texto
+
+
+def _ler_json(valor: Any) -> Any:
+    """Coluna JSON lida do banco: o SQLite devolve texto; o Postgres, o objeto pronto."""
+    return json.loads(valor) if isinstance(valor, (str, bytes)) else valor
+
+
+class Linha(dict):
+    """Linha de consulta que aceita r["coluna"], r[0] e dict(r), nos dois bancos."""
+
+    def __getitem__(self, chave):
+        if isinstance(chave, int):
+            return list(self.values())[chave]
+        return super().__getitem__(chave)
+
+
+def _linha_sqlite(cursor: sqlite3.Cursor, valores: tuple) -> Linha:
+    return Linha(zip([c[0] for c in cursor.description], valores))
+
+
+def _linha_postgres(cursor):
+    nomes = [c.name for c in cursor.description] if cursor.description else []
+    return lambda valores: Linha(zip(nomes, valores))
+
+
+class _ConexaoPostgres:
+    """Mesma interface usada aqui com o sqlite3 (execute/executemany devolvendo cursor), trocando ? por %s."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    @staticmethod
+    def _sql(sql: str) -> str:
+        return sql.replace("%", "%%").replace("?", "%s")
+
+    def execute(self, sql: str, parametros: Any = ()):
+        cur = self._conn.cursor(row_factory=_linha_postgres)
+        if parametros:
+            cur.execute(self._sql(sql), parametros)
+        else:
+            cur.execute(sql)
+        return cur
+
+    def executemany(self, sql: str, lista: Any):
+        cur = self._conn.cursor(row_factory=_linha_postgres)
+        lista = list(lista)
+        if lista:
+            cur.executemany(self._sql(sql), lista)
+        return cur
+
+
+def _pool_postgres():
+    global _pool
+    if _pool is None:
+        from psycopg_pool import ConnectionPool
+        # prepare_threshold=None: o pooler do Supabase (modo transaction) não aceita prepared statements.
+        _pool = ConnectionPool(DATABASE_URL, min_size=0, max_size=4, open=True, timeout=30,
+                               kwargs={"prepare_threshold": None, "autocommit": False})
+    return _pool
+
+
 def _conectar() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30)  # envio de processos grava de várias threads ao mesmo tempo
-    conn.row_factory = sqlite3.Row
+    conn.row_factory = _linha_sqlite
     return conn
 
 
 @contextmanager
-def transacao() -> Iterator[sqlite3.Connection]:
+def transacao() -> Iterator[Any]:
+    if POSTGRES:
+        with _pool_postgres().connection() as conn:  # commit no fim; rollback se der erro
+            yield _ConexaoPostgres(conn)
+        return
     conn = _conectar()
     try:
         yield conn
@@ -193,19 +295,20 @@ def transacao() -> Iterator[sqlite3.Connection]:
 
 def inicializar() -> None:
     with transacao() as conn:
-        conn.executescript(SCHEMA)
-        # Bancos criados antes do documento fiscal/observação nos processos: acrescenta as colunas.
-        colunas = {r["name"] for r in conn.execute("PRAGMA table_info(processos_uau)")}
-        if "numero_nota" not in colunas:
-            conn.execute("ALTER TABLE processos_uau ADD COLUMN numero_nota TEXT")
-        if "observacao_ok" not in colunas:
-            conn.execute("ALTER TABLE processos_uau ADD COLUMN observacao_ok INTEGER NOT NULL DEFAULT 0")
+        if not POSTGRES:  # no Postgres as tabelas vêm das migrations (supabase/migrations)
+            conn.executescript(SCHEMA)
+            # Bancos criados antes do documento fiscal/observação nos processos: acrescenta as colunas.
+            colunas = {r["name"] for r in conn.execute("PRAGMA table_info(processos_uau)")}
+            if "numero_nota" not in colunas:
+                conn.execute("ALTER TABLE processos_uau ADD COLUMN numero_nota TEXT")
+            if "observacao_ok" not in colunas:
+                conn.execute("ALTER TABLE processos_uau ADD COLUMN observacao_ok INTEGER NOT NULL DEFAULT 0")
         for chave, valor in (("tipos_lancamento", TIPOS_LANCAMENTO_PADRAO),
                              ("preenchimentos", PREENCHIMENTOS_PADRAO)):
-            conn.execute("INSERT OR IGNORE INTO configuracoes (chave, valor) VALUES (?, ?)",
-                         (chave, json.dumps(valor, ensure_ascii=False)))
+            conn.execute("INSERT INTO configuracoes (chave, valor) VALUES (?, ?) ON CONFLICT (chave) DO NOTHING",
+                         (chave, _json(valor)))
         vazia = conn.execute("SELECT COUNT(*) FROM ctb_cargos_obra").fetchone()[0] == 0
-        lotes = [json.loads(r["origem"]) for r in conn.execute("SELECT origem FROM lotes")] if vazia else []
+        lotes = [_ler_json(r["origem"]) for r in conn.execute("SELECT origem FROM lotes")] if vazia else []
     # Bancos criados antes da tabela ctb_cargos_obra: reconstrói as combinações a partir dos lotes salvos.
     for origem in lotes:
         registrar_valores_contabilidade(origem.get("empregados") or [])
@@ -214,13 +317,38 @@ def inicializar() -> None:
 def _config(chave: str) -> Any:
     with transacao() as conn:
         r = conn.execute("SELECT valor FROM configuracoes WHERE chave = ?", (chave,)).fetchone()
-    return json.loads(r["valor"]) if r else None
+    return _ler_json(r["valor"]) if r else None
 
 
 def _salvar_config(chave: str, valor: Any) -> None:
+    col, marca, quem = _auditoria("atualizado_por")
+    extra = ", atualizado_por = excluded.atualizado_por, atualizado_em_utc = now()" if POSTGRES else ""
     with transacao() as conn:
-        conn.execute("INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)",
-                     (chave, json.dumps(valor, ensure_ascii=False, default=str)))
+        conn.execute(f"INSERT INTO configuracoes (chave, valor{col}) VALUES (?, ?{marca}) "
+                     f"ON CONFLICT (chave) DO UPDATE SET valor = excluded.valor{extra}", (chave, _json(valor)) + quem)
+
+
+def obter_config(chave: str) -> Any:
+    return _config(chave)
+
+
+def criar_config(chave: str, valor: Any) -> bool:
+    """Cria a configuração só se ela ainda não existe (True = criou). Base do envio passo a passo."""
+    with transacao() as conn:
+        return conn.execute("INSERT INTO configuracoes (chave, valor) VALUES (?, ?) ON CONFLICT (chave) DO NOTHING",
+                            (chave, _json(valor))).rowcount == 1
+
+
+def trocar_config(chave: str, antes: Any, depois: Any) -> bool:
+    """Troca atômica: grava `depois` só se o valor atual ainda é `antes` (ninguém mexeu no meio)."""
+    with transacao() as conn:
+        return conn.execute("UPDATE configuracoes SET valor = ? WHERE chave = ? AND valor = ?",
+                            (_json(depois), chave, _json(antes))).rowcount == 1
+
+
+def remover_config_se_igual(chave: str, antes: Any) -> bool:
+    with transacao() as conn:
+        return conn.execute("DELETE FROM configuracoes WHERE chave = ? AND valor = ?", (chave, _json(antes))).rowcount == 1
 
 
 # ---------------------------------------------------------------------------
@@ -252,34 +380,33 @@ def gravar_historico(registro: Dict[str, Any]) -> int:
     """Grava (ou substitui) a foto da importação do tipo + competência. Devolve o id."""
     with transacao() as conn:
         conn.execute("DELETE FROM historico WHERE tipo = ? AND competencia = ?", (registro["tipo"], registro["competencia"]))
+        col, marca, quem = _auditoria("gravado_por")
         cur = conn.execute(
-            "INSERT INTO historico (tipo, competencia, gravado_em, lote_id, base_id, assinatura, resumo, linhas, preenchimentos) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (registro["tipo"], registro["competencia"], datetime.now().isoformat(timespec="seconds"),
+            "INSERT INTO historico (tipo, competencia, gravado_em, lote_id, base_id, assinatura, resumo, linhas, "
+            f"preenchimentos{col}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?{marca}) RETURNING id",
+            (registro["tipo"], registro["competencia"], _agora(),
              registro.get("lote_id"), registro.get("base_id"), registro["assinatura"],
-             json.dumps(registro["resumo"], ensure_ascii=False, default=str),
-             json.dumps(registro["linhas"], ensure_ascii=False, default=str),
-             json.dumps(registro["preenchimentos"], ensure_ascii=False, default=str)))
-        return cur.lastrowid
+             _json(registro["resumo"]), _json(registro["linhas"]), _json(registro["preenchimentos"])) + quem)
+        return cur.fetchone()[0]
 
 
 def atualizar_historico(id_registro: int, registro: Dict[str, Any], numeros_removidos: List[int]) -> None:
     """Atualiza a gravação mantendo o id (os processos do UAU e as bases de rateio continuam ligados a ela).
     Tira do registro de processos as linhas que saíram (só linhas sem processo no UAU chegam aqui)."""
+    quem = ", gravado_por = ?" if POSTGRES else ""
     with transacao() as conn:
         conn.execute("UPDATE historico SET gravado_em = ?, lote_id = ?, assinatura = ?, resumo = ?, linhas = ?, "
-                     "preenchimentos = ? WHERE id = ?",
-                     (datetime.now().isoformat(timespec="seconds"), registro.get("lote_id"), registro["assinatura"],
-                      json.dumps(registro["resumo"], ensure_ascii=False, default=str),
-                      json.dumps(registro["linhas"], ensure_ascii=False, default=str),
-                      json.dumps(registro["preenchimentos"], ensure_ascii=False, default=str), id_registro))
+                     f"preenchimentos = ?{quem} WHERE id = ?",
+                     (_agora(), registro.get("lote_id"), registro["assinatura"], _json(registro["resumo"]),
+                      _json(registro["linhas"]), _json(registro["preenchimentos"]))
+                     + ((usuario_atual.get(),) if POSTGRES else ()) + (id_registro,))
         conn.executemany("DELETE FROM processos_uau WHERE historico_id = ? AND numero = ?",
                          [(id_registro, n) for n in numeros_removidos])
 
 
-def _historico_meta(r: sqlite3.Row) -> Dict[str, Any]:
+def _historico_meta(r: Linha) -> Dict[str, Any]:
     return {"id": r["id"], "tipo": r["tipo"], "competencia": r["competencia"], "gravado_em": r["gravado_em"],
-            "lote_id": r["lote_id"], "base_id": r["base_id"], "assinatura": r["assinatura"], "resumo": json.loads(r["resumo"])}
+            "lote_id": r["lote_id"], "base_id": r["base_id"], "assinatura": r["assinatura"], "resumo": _ler_json(r["resumo"])}
 
 
 def listar_historico(tipo: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -296,8 +423,8 @@ def obter_historico(id_registro: int, com_linhas: bool = True) -> Optional[Dict[
         return None
     registro = _historico_meta(r)
     if com_linhas:
-        registro["linhas"] = json.loads(r["linhas"])
-        registro["preenchimentos"] = json.loads(r["preenchimentos"])
+        registro["linhas"] = _ler_json(r["linhas"])
+        registro["preenchimentos"] = _ler_json(r["preenchimentos"])
     return registro
 
 
@@ -336,10 +463,15 @@ def processos_da_gravacao(id_registro: int) -> Dict[int, Dict[str, Any]]:
 def registrar_processo(id_registro: int, numero: int, situacao: str, numero_processo: Optional[int] = None,
                        mensagem: Optional[str] = None) -> None:
     """Nova situação da linha (zera documento fiscal e observação: valem para o processo registrado aqui)."""
+    col, marca, quem = _auditoria("enviado_por")
+    extra = ", enviado_por = excluded.enviado_por" if POSTGRES else ""
     with transacao() as conn:
-        conn.execute("INSERT OR REPLACE INTO processos_uau (historico_id, numero, situacao, numero_processo, mensagem, "
-                     "atualizado_em, numero_nota, observacao_ok) VALUES (?, ?, ?, ?, ?, ?, NULL, 0)",
-                     (id_registro, numero, situacao, numero_processo, mensagem, datetime.now().isoformat(timespec="seconds")))
+        conn.execute("INSERT INTO processos_uau (historico_id, numero, situacao, numero_processo, mensagem, "
+                     f"atualizado_em, numero_nota, observacao_ok{col}) VALUES (?, ?, ?, ?, ?, ?, NULL, 0{marca}) "
+                     "ON CONFLICT (historico_id, numero) DO UPDATE SET situacao = excluded.situacao, "
+                     "numero_processo = excluded.numero_processo, mensagem = excluded.mensagem, "
+                     f"atualizado_em = excluded.atualizado_em, numero_nota = NULL, observacao_ok = 0{extra}",
+                     (id_registro, numero, situacao, numero_processo, mensagem, _agora()) + quem)
 
 
 def registrar_complemento(id_registro: int, numero: int, numero_nota: Optional[str], observacao_ok: bool,
@@ -348,7 +480,7 @@ def registrar_complemento(id_registro: int, numero: int, numero_nota: Optional[s
     with transacao() as conn:
         conn.execute("UPDATE processos_uau SET numero_nota = ?, observacao_ok = ?, mensagem = ?, atualizado_em = ? "
                      "WHERE historico_id = ? AND numero = ?",
-                     (numero_nota, int(observacao_ok), mensagem, datetime.now().isoformat(timespec="seconds"), id_registro, numero))
+                     (numero_nota, int(observacao_ok), mensagem, _agora(), id_registro, numero))
 
 
 def qtd_processos_no_uau(id_registro: int) -> int:
@@ -470,20 +602,20 @@ def registrar_valores_contabilidade(empregados: List[Dict[str, Any]]) -> None:
     with transacao() as conn:
         # O Empregados novo não traz a razão social: mantém a já gravada quando vier vazia.
         conn.executemany("INSERT INTO ctb_empresas VALUES (?, ?) ON CONFLICT (cod_empresa) "
-                         "DO UPDATE SET razao = CASE WHEN excluded.razao <> '' THEN excluded.razao ELSE razao END",
+                         "DO UPDATE SET razao = CASE WHEN excluded.razao <> '' THEN excluded.razao ELSE ctb_empresas.razao END",
                          list(empresas.items()))
-        conn.executemany("INSERT OR IGNORE INTO ctb_centros VALUES (?, ?, ?)",
+        conn.executemany("INSERT INTO ctb_centros VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                          [(cod, chave, desc) for (cod, chave), desc in centros.items()])
-        conn.executemany("INSERT OR IGNORE INTO ctb_cargos VALUES (?, ?)", list(cargos.items()))
-        conn.executemany("INSERT OR IGNORE INTO ctb_cargos_obra VALUES (?, ?, ?)", sorted(cargos_obra))
+        conn.executemany("INSERT INTO ctb_cargos VALUES (?, ?) ON CONFLICT DO NOTHING", list(cargos.items()))
+        conn.executemany("INSERT INTO ctb_cargos_obra VALUES (?, ?, ?) ON CONFLICT DO NOTHING", sorted(cargos_obra))
 
 
 def registrar_cargos_beneficio(beneficios: List[Dict[str, Any]]) -> None:
     """Acumula as combinações empresa + obra (UAU) + função das planilhas de benefício admissional."""
     with transacao() as conn:
-        conn.executemany("INSERT OR IGNORE INTO ctb_cargos VALUES (?, ?)",
+        conn.executemany("INSERT INTO ctb_cargos VALUES (?, ?) ON CONFLICT DO NOTHING",
                          sorted({(normalizar(b["funcao"]), b["funcao"]) for b in beneficios if b.get("funcao")}))
-        conn.executemany("INSERT OR IGNORE INTO ben_cargos_obra VALUES (?, ?, ?)",
+        conn.executemany("INSERT INTO ben_cargos_obra VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                          sorted({(b["empresa"], b["obra"], normalizar(b["funcao"])) for b in beneficios if b.get("funcao")}))
 
 
@@ -629,12 +761,14 @@ def importar_depara(obras: List[Dict[str, Any]], cargos: List[Dict[str, Any]]) -
         conn.execute("DELETE FROM depara_obras")
         conn.execute("DELETE FROM depara_cargos")
         conn.executemany("INSERT INTO depara_empresas VALUES (?, ?)", list(empresas.items()))
-        conn.executemany("INSERT OR REPLACE INTO depara_obras VALUES (?, ?, ?)",
+        conn.executemany("INSERT INTO depara_obras VALUES (?, ?, ?) ON CONFLICT (cod_empresa_contabilidade, centro_chave) "
+                         "DO UPDATE SET obra_erp = excluded.obra_erp",
                          [(o["cod_empresa_contabilidade"], normalizar(o["obra_contabilidade"]), o["obra_erp"])
                           for o in obras])
         conn.executemany(
-            "INSERT OR REPLACE INTO depara_cargos (empresa_erp, cargo_chave, obra_erp, insumo, item) "
-            "VALUES (?, ?, ?, ?, NULL)",
+            "INSERT INTO depara_cargos (empresa_erp, cargo_chave, obra_erp, insumo, item) "
+            "VALUES (?, ?, ?, ?, NULL) ON CONFLICT (empresa_erp, cargo_chave, obra_erp) "
+            "DO UPDATE SET insumo = excluded.insumo, item = NULL",
             [(c["empresa_erp"], normalizar(c["cargo_contabilidade"]), c["obra_erp"], c["insumo"]) for c in cargos])
     return {"obras": len(obras), "cargos": len(cargos)}
 
@@ -653,9 +787,10 @@ def carregar_destinos() -> Dict[str, Dict[str, Any]]:
 
 def salvar_destino(cpf: str, empresa_erp: int, obra_erp: Optional[str], insumo: Optional[str]) -> None:
     with transacao() as conn:
-        conn.execute("INSERT OR REPLACE INTO colaborador_destino (cpf, empresa_erp, obra_erp, insumo, atualizado_em) "
-                     "VALUES (?, ?, ?, ?, ?)",
-                     (cpf, empresa_erp, obra_erp or None, insumo or None, datetime.now().isoformat(timespec="seconds")))
+        conn.execute("INSERT INTO colaborador_destino (cpf, empresa_erp, obra_erp, insumo, atualizado_em) "
+                     "VALUES (?, ?, ?, ?, ?) ON CONFLICT (cpf) DO UPDATE SET empresa_erp = excluded.empresa_erp, "
+                     "obra_erp = excluded.obra_erp, insumo = excluded.insumo, atualizado_em = excluded.atualizado_em",
+                     (cpf, empresa_erp, obra_erp or None, insumo or None, _agora()))
 
 
 def carregar_avulsos() -> Dict[str, Dict[str, Any]]:
@@ -667,10 +802,11 @@ def carregar_avulsos() -> Dict[str, Dict[str, Any]]:
 def salvar_avulso(cpf: str, nome: Optional[str], empresa_erp: Optional[int], obra_erp: Optional[str],
                   insumo: Optional[str]) -> None:
     with transacao() as conn:
-        conn.execute("INSERT OR REPLACE INTO colaborador_avulso (cpf, nome, empresa_erp, obra_erp, insumo, atualizado_em) "
-                     "VALUES (?, ?, ?, ?, ?, ?)",
-                     (cpf, nome or None, empresa_erp, obra_erp or None, insumo or None,
-                      datetime.now().isoformat(timespec="seconds")))
+        conn.execute("INSERT INTO colaborador_avulso (cpf, nome, empresa_erp, obra_erp, insumo, atualizado_em) "
+                     "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (cpf) DO UPDATE SET nome = excluded.nome, "
+                     "empresa_erp = excluded.empresa_erp, obra_erp = excluded.obra_erp, insumo = excluded.insumo, "
+                     "atualizado_em = excluded.atualizado_em",
+                     (cpf, nome or None, empresa_erp, obra_erp or None, insumo or None, _agora()))
 
 
 def remover_avulso(cpf: str) -> bool:
@@ -687,17 +823,22 @@ def carregar_destinos_beneficio() -> Dict[Tuple[str, str], Dict[str, Any]]:
 def salvar_destino_beneficio(empresa_nome: str, obra_nome: str, empresa_erp: Optional[int], obra_erp: Optional[str],
                              automatico: bool = False) -> None:
     with transacao() as conn:
-        conn.execute("INSERT OR REPLACE INTO beneficio_destino VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        conn.execute("INSERT INTO beneficio_destino (empresa_chave, obra_chave, empresa_nome, obra_nome, empresa_erp, "
+                     "obra_erp, automatico, atualizado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                     "ON CONFLICT (empresa_chave, obra_chave) DO UPDATE SET empresa_nome = excluded.empresa_nome, "
+                     "obra_nome = excluded.obra_nome, empresa_erp = excluded.empresa_erp, obra_erp = excluded.obra_erp, "
+                     "automatico = excluded.automatico, atualizado_em = excluded.atualizado_em",
                      (chave_beneficio(empresa_nome), chave_beneficio(obra_nome), empresa_nome, obra_nome, empresa_erp,
-                      obra_erp or None, int(automatico), datetime.now().isoformat(timespec="seconds")))
+                      obra_erp or None, int(automatico), _agora()))
 
 
 def ultimo_lote_beneficio() -> Optional[Dict[str, Any]]:
     """Último lote de benefício admissional enviado: {id, criado_em, origem}."""
     with transacao() as conn:
-        r = conn.execute("SELECT id, criado_em, origem FROM lotes WHERE origem LIKE '%\"tipo\": \"beneficio\"%' "
+        filtro = "origem ->> 'tipo' = 'beneficio'" if POSTGRES else "origem LIKE '%\"tipo\": \"beneficio\"%'"
+        r = conn.execute(f"SELECT id, criado_em, origem FROM lotes WHERE {filtro} "
                          "ORDER BY criado_em DESC LIMIT 1").fetchone()
-    return r and {"id": r["id"], "criado_em": r["criado_em"], "origem": json.loads(r["origem"])}
+    return r and {"id": r["id"], "criado_em": r["criado_em"], "origem": _ler_json(r["origem"])}
 
 
 def carregar_vinculos_beneficio() -> Dict[Tuple[int, str], Dict[str, Any]]:
@@ -710,9 +851,10 @@ def salvar_vinculo_beneficio(empresa_erp: int, obra_erp: str, linha: Optional[Di
     with transacao() as conn:
         conn.execute("DELETE FROM beneficio_vinculo WHERE empresa_erp = ? AND obra_erp = ?", (empresa_erp, obra_erp))
         if linha:
-            conn.execute("INSERT INTO beneficio_vinculo VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            conn.execute("INSERT INTO beneficio_vinculo (empresa_erp, obra_erp, insumo, produto, contrato, item, servico, "
+                         "atualizado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                          (empresa_erp, obra_erp, linha["insumo"], linha["produto"], linha["contrato"], linha["item"],
-                          linha.get("servico"), datetime.now().isoformat(timespec="seconds")))
+                          linha.get("servico"), _agora()))
 
 
 def carregar_classificacoes() -> Dict[str, Dict[str, Any]]:
@@ -721,19 +863,33 @@ def carregar_classificacoes() -> Dict[str, Dict[str, Any]]:
 
 
 def salvar_classificacoes(itens: List[Dict[str, Any]]) -> None:
-    agora = datetime.now().isoformat(timespec="seconds")
+    agora = _agora()
     with transacao() as conn:
         conn.executemany(
-            "INSERT OR REPLACE INTO colaborador_classificacao (cpf, empresa_erp, obra_erp, insumo, produto, contrato, "
+            "INSERT INTO colaborador_classificacao (cpf, empresa_erp, obra_erp, insumo, produto, contrato, "
             "item, servico, descricao_servico, descricao_obra, automatica, atualizado_em) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (cpf) DO UPDATE SET "
+            "empresa_erp = excluded.empresa_erp, obra_erp = excluded.obra_erp, insumo = excluded.insumo, "
+            "produto = excluded.produto, contrato = excluded.contrato, item = excluded.item, "
+            "servico = excluded.servico, descricao_servico = excluded.descricao_servico, "
+            "descricao_obra = excluded.descricao_obra, automatica = excluded.automatica, "
+            "atualizado_em = excluded.atualizado_em",
             [(i["cpf"], i["empresa_erp"], i["obra_erp"], i["insumo"], i["produto"], i["contrato"], i["item"],
               i.get("servico"), i.get("descricao_servico"), i.get("descricao_obra"), int(bool(i.get("automatica"))), agora)
              for i in itens])
 
 
 # Lotes da nossa contabilidade (Marka e Miraus gravam "fonte": "marka" | "miraus" na origem).
-_SEM_MARKA = "origem NOT LIKE '%\"fonte\": \"%'"
+def _sem_fonte() -> str:
+    return "origem ->> 'fonte' IS NULL" if POSTGRES else "origem NOT LIKE '%\"fonte\": \"%'"
+
+
+def _da_fonte() -> str:
+    return "origem ->> 'fonte' = ?" if POSTGRES else "origem LIKE ?"
+
+
+def _parametro_fonte(fonte: str) -> str:
+    return fonte if POSTGRES else f'%"fonte": "{fonte}"%'
 
 
 def relacao_colaboradores() -> Dict[str, Any]:
@@ -741,10 +897,10 @@ def relacao_colaboradores() -> Dict[str, Any]:
     e a classificação (item/serviço) salva para cada CPF."""
     with transacao() as conn:
         # Nossa contabilidade (último Empregados) e, à parte, o último envio da Marka e o da Miraus.
-        lote = conn.execute(f"SELECT id, criado_em, origem FROM lotes WHERE {_SEM_MARKA} "
+        lote = conn.execute(f"SELECT id, criado_em, origem FROM lotes WHERE {_sem_fonte()} "
                             "ORDER BY criado_em DESC LIMIT 1").fetchone()
-        externos = [r for r in (conn.execute("SELECT id, criado_em, origem FROM lotes WHERE origem LIKE ? "
-                                             "ORDER BY criado_em DESC LIMIT 1", (f'%"fonte": "{f}"%',)).fetchone()
+        externos = [r for r in (conn.execute(f"SELECT id, criado_em, origem FROM lotes WHERE {_da_fonte()} "
+                                             "ORDER BY criado_em DESC LIMIT 1", (_parametro_fonte(f),)).fetchone()
                                 for f in ("marka", "miraus")) if r]
         lote = lote or (externos[0] if externos else None)
         empresas = {r["cod_empresa_contabilidade"]: r["empresa_erp"] for r in conn.execute("SELECT * FROM depara_empresas")}
@@ -773,9 +929,10 @@ def relacao_colaboradores() -> Dict[str, Any]:
     colaboradores = []
     origens = [lote] + [r for r in externos if r["id"] != lote["id"]]
     for origem in origens:
-        fonte = json.loads(origem["origem"]).get("fonte")
+        dados_origem = _ler_json(origem["origem"])
+        fonte = dados_origem.get("fonte")
         marka = fonte == "marka"
-        for e in json.loads(origem["origem"]).get("empregados") or []:
+        for e in dados_origem.get("empregados") or []:
             if fonte == "miraus":
                 # Contabilidade Miraus: empresa 43 / obra P021C fixas; vínculo pela função (aba Cargo).
                 colaboradores.append(colaborador(
@@ -798,7 +955,7 @@ def relacao_colaboradores() -> Dict[str, Any]:
     # Fora do Empregados: os cadastrados à mão e quem está no Relatório de Líquidos do último lote sem estar no
     # Empregados. Empresa, obra e vínculo são definidos aqui, uma única vez.
     avulsos = carregar_avulsos()
-    origem_lote = json.loads(lote["origem"])
+    origem_lote = _ler_json(lote["origem"])
     no_empregados = {e.get("cpf") for e in origem_lote.get("empregados") or []}
     fora = {p["cpf"]: p.get("nome") for p in (origem_lote.get("liquidos") or {}).get("pagamentos") or []
             if p.get("cpf") not in no_empregados}
@@ -839,20 +996,77 @@ def carregar_depara() -> Dict[str, Dict]:
 # Lotes
 # ---------------------------------------------------------------------------
 def salvar_lote(id_lote: str, origem: Dict[str, Any]) -> None:
+    col, marca, quem = _auditoria("criado_por")
     with transacao() as conn:
-        conn.execute("INSERT OR REPLACE INTO lotes (id, criado_em, origem) VALUES (?, ?, ?)",
-                     (id_lote, datetime.now().isoformat(timespec="seconds"),
-                      json.dumps(origem, ensure_ascii=False, default=str)))
+        conn.execute(f"INSERT INTO lotes (id, criado_em, origem{col}) VALUES (?, ?, ?{marca}) ON CONFLICT (id) "
+                     "DO UPDATE SET criado_em = excluded.criado_em, origem = excluded.origem",
+                     (id_lote, _agora(), _json(origem)) + quem)
+
+
+# ---------------------------------------------------------------------------
+# Cache da UAU no banco (só na versão publicada: compartilhado entre as instâncias da Vercel)
+# ---------------------------------------------------------------------------
+def cache_uau_ler(chaves: List[str]) -> Dict[str, Tuple[float, Any]]:
+    """{chave: (momento em que foi guardado, em segundos epoch, valor)} das chaves que existem no cache."""
+    if not POSTGRES or not chaves:
+        return {}
+    with transacao() as conn:
+        linhas = conn.execute("SELECT chave, extract(epoch FROM atualizado_em) AS quando, valor FROM uau_cache "
+                              "WHERE chave = ANY(?)", (list(chaves),)).fetchall()
+    return {r["chave"]: (float(r["quando"]), _ler_json(r["valor"])) for r in linhas}
+
+
+def cache_uau_gravar(valores: Dict[str, Any]) -> None:
+    if not POSTGRES or not valores:
+        return
+    with transacao() as conn:
+        conn.executemany("INSERT INTO uau_cache (chave, valor, atualizado_em) VALUES (?, ?, now()) ON CONFLICT (chave) "
+                         "DO UPDATE SET valor = excluded.valor, atualizado_em = excluded.atualizado_em",
+                         [(k, _json(v)) for k, v in valores.items()])
+
+
+# ---------------------------------------------------------------------------
+# Perfis de acesso (só na versão publicada: a tabela vem das migrations do Supabase)
+# ---------------------------------------------------------------------------
+_CAMPOS_PERFIL = "id, email, nome, papel, ativo, criado_em, atualizado_em"
+
+
+def obter_perfil(id_usuario: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not POSTGRES or not id_usuario:
+        return None
+    with transacao() as conn:
+        r = conn.execute(f"SELECT {_CAMPOS_PERFIL} FROM perfis WHERE id = ?", (id_usuario,)).fetchone()
+    return dict(r) if r else None
+
+
+def listar_perfis() -> List[Dict[str, Any]]:
+    if not POSTGRES:
+        return []
+    with transacao() as conn:
+        return [dict(r) for r in conn.execute(f"SELECT {_CAMPOS_PERFIL} FROM perfis ORDER BY lower(email)")]
+
+
+def salvar_perfil(id_usuario: str, papel: str, ativo: bool, nome: Optional[str]) -> bool:
+    with transacao() as conn:
+        return conn.execute("UPDATE perfis SET papel = ?, ativo = ?, nome = ?, atualizado_em = now(), "
+                            "atualizado_por = ? WHERE id = ?",
+                            (papel, ativo, nome or None, usuario_atual.get(), id_usuario)).rowcount > 0
+
+
+def qtd_admins_ativos(exceto: Optional[str] = None) -> int:
+    with transacao() as conn:
+        return conn.execute("SELECT COUNT(*) FROM perfis WHERE papel = 'admin' AND ativo AND id::text <> ?",
+                            (exceto or "",)).fetchone()[0]
 
 
 def ultimos_empregados() -> Optional[Dict[str, Any]]:
     """Arquivo de Empregados do último lote enviado (usado quando o consignado vem sem Empregados).
     O Extrato Mensal da Contabilidade Marka não conta: é de outra contabilidade."""
     with transacao() as conn:
-        r = conn.execute(f"SELECT criado_em, origem FROM lotes WHERE {_SEM_MARKA} ORDER BY criado_em DESC LIMIT 1").fetchone()
+        r = conn.execute(f"SELECT criado_em, origem FROM lotes WHERE {_sem_fonte()} ORDER BY criado_em DESC LIMIT 1").fetchone()
     if not r:
         return None
-    origem = json.loads(r["origem"])
+    origem = _ler_json(r["origem"])
     return {"criado_em": r["criado_em"], "empregados": origem.get("empregados") or [],
             "arquivos": (origem.get("arquivos") or {}).get("empregados") or []}
 
@@ -863,8 +1077,8 @@ def colaboradores_cadastrados() -> Optional[Dict[str, Any]]:
     por_cpf: Dict[str, Dict[str, Any]] = {}
     ultimo = None
     with transacao() as conn:
-        for r in conn.execute(f"SELECT criado_em, origem FROM lotes WHERE {_SEM_MARKA} ORDER BY criado_em"):
-            empregados = json.loads(r["origem"]).get("empregados") or []
+        for r in conn.execute(f"SELECT criado_em, origem FROM lotes WHERE {_sem_fonte()} ORDER BY criado_em"):
+            empregados = _ler_json(r["origem"]).get("empregados") or []
             for e in empregados:
                 if e.get("cpf"):
                     por_cpf[e["cpf"]] = e
@@ -881,8 +1095,7 @@ def atualizar_tipo_lote(id_lote: str, tipo: str) -> bool:
         return False
     origem = {**lote["origem"], "tipo": tipo}
     with transacao() as conn:
-        conn.execute("UPDATE lotes SET origem = ? WHERE id = ?",
-                     (json.dumps(origem, ensure_ascii=False, default=str), id_lote))
+        conn.execute("UPDATE lotes SET origem = ? WHERE id = ?", (_json(origem), id_lote))
     return True
 
 
@@ -891,4 +1104,4 @@ def obter_lote(id_lote: str) -> Optional[Dict[str, Any]]:
         r = conn.execute("SELECT * FROM lotes WHERE id = ?", (id_lote,)).fetchone()
     if not r:
         return None
-    return {"id": r["id"], "criado_em": r["criado_em"], "origem": json.loads(r["origem"])}
+    return {"id": r["id"], "criado_em": r["criado_em"], "origem": _ler_json(r["origem"])}

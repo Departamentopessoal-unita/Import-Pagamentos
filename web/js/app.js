@@ -162,8 +162,60 @@ function toast(mensagem, erro = false) {
   toast.t = setTimeout(() => (toastEl.hidden = true), 4500);
 }
 
+// ---------------------------------------------------------------- login (Supabase Auth)
+// No computador local o servidor diz que o login está desligado e nada disto aparece. Na versão publicada, a
+// sessão (tokens do Supabase) fica no navegador e o token vai em toda chamada à API; o servidor confere o papel.
+const SESSAO_KEY = "importacao.sessao";
+const auth = { ativo: false, url: null, anon: null, convites: false, sessao: null, usuario: null };
+
+function lerSessao() {
+  try { return JSON.parse(localStorage.getItem(SESSAO_KEY) || "null"); } catch (_) { return null; }
+}
+function guardarSessao(dados) {
+  auth.sessao = dados ? {
+    access_token: dados.access_token, refresh_token: dados.refresh_token,
+    expira: Date.now() + (Number(dados.expires_in) || 3600) * 1000,
+  } : null;
+  try { auth.sessao ? localStorage.setItem(SESSAO_KEY, JSON.stringify(auth.sessao)) : localStorage.removeItem(SESSAO_KEY); }
+  catch (_) { /* navegador sem armazenamento: a sessão vale só nesta aba */ }
+}
+
+async function chamarAuth(caminho, { metodo = "POST", corpo, token } = {}) {
+  const resposta = await fetch(auth.url + "/auth/v1" + caminho, {
+    method: metodo,
+    headers: { apikey: auth.anon, "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: corpo ? JSON.stringify(corpo) : undefined,
+  });
+  const dados = await resposta.json().catch(() => ({}));
+  if (!resposta.ok) {
+    const texto = dados.error_description || dados.msg || dados.message || `Erro ${resposta.status}`;
+    throw new Error(/invalid login credentials/i.test(texto) ? "E-mail ou senha incorretos." : texto);
+  }
+  return dados;
+}
+
+let renovando = null;
+async function tokenAtual() {
+  if (!auth.ativo) return null;
+  if (!auth.sessao) return null;
+  if (Date.now() < auth.sessao.expira - 60_000) return auth.sessao.access_token;
+  // Vence em menos de 1 minuto: renova (uma renovação por vez, mesmo com várias chamadas ao mesmo tempo).
+  renovando = renovando || chamarAuth("/token?grant_type=refresh_token", { corpo: { refresh_token: auth.sessao.refresh_token } })
+    .then((dados) => { guardarSessao(dados); return dados.access_token; })
+    .catch(() => { guardarSessao(null); return null; })
+    .finally(() => { renovando = null; });
+  return renovando;
+}
+
 async function api(caminho, opcoes = {}) {
+  const token = await tokenAtual();
+  if (token) opcoes = { ...opcoes, headers: { ...(opcoes.headers || {}), Authorization: `Bearer ${token}` } };
   const resposta = await fetch(caminho, opcoes);
+  if (resposta.status === 401 && auth.ativo) {
+    guardarSessao(null);
+    mostrarLogin("Sua sessão terminou. Entre de novo.");
+    throw new Error("Entre de novo para continuar.");
+  }
   if (!resposta.ok) {
     let detalhe = `Erro ${resposta.status}`;
     try {
@@ -214,6 +266,8 @@ async function rotear() {
     informacoes: "#/arquivos", erp: "#/arquivos", tabelas: `#/preenchimentos/${sub || "empresas"}` };
   if (antigos[rota]) return irPara(antigos[rota]);
   const nome = Object.keys(VIEWS).includes(rota) ? rota : "arquivos";
+  // Visualizador não envia arquivos: a tela inicial dele é o Histórico.
+  if (nome === "arquivos" && document.body.dataset.papel === "visualizador") return irPara("#/historico");
   document.querySelectorAll(".nav a").forEach((a) => a.classList.toggle("is-ativa", a.dataset.rota === nome));
   app.innerHTML = `<p class="carregando">Carregando…</p>`;
   try {
@@ -1281,6 +1335,9 @@ async function processosHistorico(id, pagina, conteudo, acoes) {
 
   const desenharTela = (s) => {
     const andando = Boolean(s.andamento);
+    // Versão publicada (passo a passo): a fila fica no servidor e é esta tela que pede cada linha. Se quem começou
+    // saiu da tela, o envio fica pausado até alguém clicar em Continuar (ou Cancelar o que falta).
+    const pausado = Boolean(s.andamento?.passo_a_passo && s.andamento.pausado && !conduzindo);
     // "enviando" sem envio em curso = o sistema parou no meio da chamada: o usuário confere no UAU.
     // Rota XML: "integrado" = na fila de integração do UAU (a 1ª versão gravava "enviando" com "Integrado no UAU").
     const naFila = (l) => l.situacao === "integrado" || (l.situacao === "enviando" && String(l.mensagem || "").startsWith("Integrado no UAU"));
@@ -1294,6 +1351,7 @@ async function processosHistorico(id, pagina, conteudo, acoes) {
       "Um processo de pagamento no UAU por linha 100% OK desta gravação. Confirme linha a linha (botão Gerar) "
       + "ou o lote completo. Linha já gerada nunca é enviada de novo.";
     const bloqueio = !s.liberado ? "Envio ainda não liberado em Parâmetros › Gerar processos no UAU."
+      : pausado ? "Envio pausado: use Continuar envio ou Cancelar o restante."
       : andando ? "Envio em andamento." : aConferir ? "Resolva antes as linhas \"Conferir no UAU\"."
       : !aEnviar.length ? "Todas as linhas já têm processo no UAU." : "";
     acoes.innerHTML = `<a class="btn btn--ghost" href="#/historico">← Voltar</a>
@@ -1301,7 +1359,8 @@ async function processosHistorico(id, pagina, conteudo, acoes) {
       <button class="btn btn--secondary" type="button" data-conferir ${andando ? "disabled" : ""}
         title="Confere na UAU se os processos gerados ainda existem; os excluídos lá voltam a ficar pendentes">Conferir no UAU</button>
       <button class="btn btn--primary btn--grande" type="button" data-gerar ${bloqueio ? "disabled" : ""} title="${esc(bloqueio)}">
-        ${andando ? `Enviando ${inteiro.format(s.andamento.feitos)} de ${inteiro.format(s.andamento.total)}…`
+        ${pausado ? `Pausado: ${inteiro.format(s.andamento.feitos)} de ${inteiro.format(s.andamento.total)}`
+          : andando ? `Enviando ${inteiro.format(s.andamento.feitos)} de ${inteiro.format(s.andamento.total)}…`
           : `Gerar lote completo (${inteiro.format(aEnviar.length)})`}</button>`;
     const c = s.contagem;
     // Indicadores clicáveis: filtram a tabela por situação (clicar de novo, ou em "Linhas 100% OK", mostra tudo).
@@ -1315,6 +1374,11 @@ async function processosHistorico(id, pagina, conteudo, acoes) {
     conteudo.innerHTML = `
       ${!s.liberado ? `<div class="aviso-status"><span><strong>Envio travado.</strong> Confira o tipo de emissão
         e libere o envio em <a class="link" href="#/parametros">Parâmetros</a>. Enquanto isso, use "Ver envio" para conferir o que seria mandado.</span></div>` : ""}
+      ${pausado ? `<div class="aviso-status aviso-status--pausado"><span><strong>Envio pausado</strong>:
+        ${inteiro.format(s.andamento.feitos)} de ${inteiro.format(s.andamento.total)} linha(s) já processada(s). A tela que começou
+        o envio foi fechada antes do fim. As linhas que faltam ainda não foram mandadas ao UAU.</span>
+        <span class="acoes-linha"><button class="btn btn--primary btn--sm" type="button" data-continuar>Continuar envio</button>
+        <button class="btn btn--ghost btn--sm" type="button" data-cancelar-envio>Cancelar o restante</button></span></div>` : ""}
       ${andando ? `<div class="barra-progresso" role="progressbar" aria-valuemin="0" aria-valuemax="${s.andamento.total}" aria-valuenow="${s.andamento.feitos}">
         <span style="width:${(100 * s.andamento.feitos / s.andamento.total).toFixed(1)}%"></span></div>` : ""}
       <div class="metricas-processo">
@@ -1364,6 +1428,12 @@ async function processosHistorico(id, pagina, conteudo, acoes) {
       conteudo.querySelector(".tabela-wrap").scrollTop = 0;  // novo filtro: a lista começa do topo
     }));
 
+    conteudo.querySelector("[data-continuar]")?.addEventListener("click", () => acompanhar());
+    conteudo.querySelector("[data-cancelar-envio]")?.addEventListener("click", async () => {
+      if (!window.confirm("Cancelar as linhas que ainda não foram enviadas?\nElas continuam pendentes para um novo Gerar Processos.")) return;
+      try { desenhar(await api(`/api/historico/${id}/processos/envio`, { method: "DELETE" })); toast("Envio cancelado. As linhas que faltavam continuam pendentes."); }
+      catch (erro) { toast(erro.message, true); }
+    });
     acoes.querySelector("[data-conferir]").addEventListener("click", async (evento) => {
       evento.currentTarget.disabled = true;
       try {
@@ -1434,8 +1504,40 @@ async function processosHistorico(id, pagina, conteudo, acoes) {
     caixa.showModal();
   };
 
+  // Versão publicada: esta tela conduz o envio, pedindo ao servidor uma linha por vez até a fila acabar.
+  let conduzindo = false;
+  const conduzir = async () => {
+    if (conduzindo) return;
+    conduzindo = true;
+    let feitosAntes = -1;
+    try {
+      while (location.hash === hashDaTela) {
+        let s;
+        try {
+          s = await api(`/api/historico/${id}/processos/proxima`, { method: "POST" });
+        } catch (erro) {
+          toast(erro.message, true);
+          conduzindo = false;
+          const atual = await api(`/api/historico/${id}/processos`).catch(() => null);
+          if (atual) desenhar(atual);
+          return;
+        }
+        desenhar(s);
+        if (!s.andamento) {
+          toast(`Envio concluído: ${s.contagem.gerado} gerado(s), ${s.contagem.erro} com erro.`, Boolean(s.contagem.erro));
+          return;
+        }
+        // Outra aba está enviando a linha da vez: espera um pouco em vez de insistir.
+        if (s.andamento.feitos === feitosAntes) await new Promise((r) => setTimeout(r, 2000));
+        feitosAntes = s.andamento.feitos;
+      }
+    } finally { conduzindo = false; }
+  };
+
   // Acompanha o envio até terminar (ou até o usuário sair da tela).
   const acompanhar = async () => {
+    const atual = await api(`/api/historico/${id}/processos`).catch(() => null);
+    if (atual?.andamento?.passo_a_passo) return conduzir();
     while (location.hash === hashDaTela) {
       await new Promise((r) => setTimeout(r, 2000));
       if (location.hash !== hashDaTela) return;
@@ -1450,7 +1552,9 @@ async function processosHistorico(id, pagina, conteudo, acoes) {
   };
 
   desenhar(inicial);
-  if (inicial.andamento) acompanhar();
+  // Local: acompanha o envio em segundo plano. Publicada: um envio pausado espera o usuário (Continuar / Cancelar).
+  if (inicial.andamento && !inicial.andamento.passo_a_passo) acompanhar();
+  else if (inicial.andamento && !inicial.andamento.pausado) acompanhar();  // outra aba conduz: acompanha
 }
 
 // Resumo (dashboard) de uma gravação: indicadores no topo e rankings por empresa, obra, cargo e tipo.
@@ -2832,6 +2936,8 @@ async function viewConfiguracoes() {
       toast(e.liberado.checked ? "Parâmetros gravados. Envio ao UAU liberado." : "Parâmetros gravados. Envio ao UAU travado.");
     } catch (erro) { toast(erro.message, true); }
   });
+  travarLiberacao(pagina);
+  cartaoUsuarios(pagina).catch((erro) => toast(erro.message, true));
 
   // ITEMPROCESSO por colaborador: CPFs com código próprio (ex.: pró-labore).
   const listaCpf = pagina.querySelector("#cpf-lista");
@@ -2867,7 +2973,238 @@ async function viewConfiguracoes() {
   });
 }
 
+// ---------------------------------------------------------------- Usuários (Parâmetros, só administrador)
+const ROTULOS_PAPEL = { visualizador: "Visualizador", importador: "Importador", admin: "Administrador" };
+
+async function cartaoUsuarios(pagina) {
+  const cartao = pagina.querySelector("#card-usuarios");
+  if (!auth.ativo || auth.usuario?.papel !== "admin") return;
+  cartao.hidden = false;
+  const corpo = cartao.querySelector("#usuarios-lista");
+  const desenhar = async () => {
+    const usuarios = await api("/api/usuarios");
+    corpo.innerHTML = usuarios.map((u) => `
+      <tr data-id="${esc(u.id)}">
+        <td>${esc(u.email)}${u.id === auth.usuario.id ? ' <span class="muted">(você)</span>' : ""}</td>
+        <td><input type="text" name="nome" maxlength="120" value="${esc(u.nome || "")}" aria-label="Nome de ${esc(u.email)}"></td>
+        <td><select name="papel" aria-label="Papel de ${esc(u.email)}">${Object.entries(ROTULOS_PAPEL).map(([v, r]) =>
+          `<option value="${v}" ${u.papel === v ? "selected" : ""}>${r}</option>`).join("")}</select></td>
+        <td><input type="checkbox" name="ativo" ${u.ativo ? "checked" : ""} aria-label="${esc(u.email)} ativo"></td>
+        <td><button class="btn btn--secondary btn--sm" type="button">Gravar</button></td>
+      </tr>`).join("");
+    corpo.querySelectorAll("tr").forEach((linha) => linha.querySelector("button").addEventListener("click", async () => {
+      const c = (n) => linha.querySelector(`[name="${n}"]`);
+      try {
+        await api(`/api/usuarios/${encodeURIComponent(linha.dataset.id)}`, { method: "PUT", headers: JSON_HEADERS,
+          body: JSON.stringify({ papel: c("papel").value, ativo: c("ativo").checked, nome: c("nome").value.trim() }) });
+        toast("Usuário gravado. O papel novo vale na próxima ação da pessoa.");
+      } catch (erro) { toast(erro.message, true); }
+    }));
+  };
+  await desenhar();
+  const form = cartao.querySelector("#form-convite");
+  if (!auth.convites) { form.hidden = true; cartao.querySelector("#convite-indisponivel").hidden = false; return; }
+  form.addEventListener("submit", async (evento) => {
+    evento.preventDefault();
+    if (!form.checkValidity()) return form.reportValidity();
+    const e = form.elements;
+    try {
+      await api("/api/usuarios/convite", { method: "POST", headers: JSON_HEADERS,
+        body: JSON.stringify({ email: e.email.value.trim(), nome: e.nome.value.trim(), papel: e.papel.value }) });
+      toast(`Convite enviado para ${e.email.value.trim()}. A pessoa cria a senha pelo link do e-mail.`);
+      form.reset();
+      await desenhar();
+    } catch (erro) { toast(erro.message, true); }
+  });
+}
+
+// ---------------------------------------------------------------- papel na tela
+// A tela esconde o que o papel não permite (é só conforto: quem barra de verdade é o servidor).
+const VERBOS_DE_GRAVACAO = /^(\+|✕|gravar|salvar|excluir|enviar|gerar|reenviar|completar|limpar|remover|adicionar|importar|classificar|convidar|substituir|processar|desfazer|aplicar|usar|trocar|conferir no uau|selecionar arquivo|continuar envio|cancelar o restante|informar nº|não foi criado)/i;
+
+function esconderAcoesDeGravacao(raiz) {
+  if (document.body.dataset.papel !== "visualizador") return;
+  raiz.querySelectorAll("button, a.btn, input[type=submit], .dropzone, input[type=file]").forEach((el) => {
+    if (el.closest("[data-leitura]") || el.hasAttribute("data-leitura") || el.closest(".usuario, .login")) return;
+    const texto = (el.textContent || el.value || "").trim();
+    const download = el.tagName === "A" && /\/api\/.*\.xlsx/.test(el.getAttribute("href") || "");
+    if (!download && (VERBOS_DE_GRAVACAO.test(texto) || el.classList.contains("btn--excluir")
+        || el.matches(".dropzone, input[type=file]"))) el.hidden = true;
+  });
+}
+
+let observandoPapel = false;
+function aplicarPapel() {
+  const u = auth.usuario;
+  document.body.dataset.papel = u ? u.papel : "admin";
+  const chip = document.getElementById("usuario");
+  chip.hidden = !(auth.ativo && u);
+  if (auth.ativo && u) {
+    const nomeEl = document.getElementById("usuario-nome");
+    nomeEl.textContent = (u.nome || u.email.split("@")[0]).split(" ")[0];
+    nomeEl.title = `${u.nome ? `${u.nome} · ` : ""}${u.email} · ${ROTULOS_PAPEL[u.papel] || u.papel}`;
+    document.getElementById("usuario-papel").textContent = ROTULOS_PAPEL[u.papel] || u.papel;
+  }
+  if (!observandoPapel) {
+    observandoPapel = true;
+    new MutationObserver(() => esconderAcoesDeGravacao(app)).observe(app, { childList: true, subtree: true });
+  }
+}
+
+// Liberação do envio à UAU: só o administrador muda a caixa.
+function travarLiberacao(pagina) {
+  if (!auth.ativo || auth.usuario?.papel === "admin") return;
+  const caixa = pagina.querySelector('#form-processos [name="liberado"]');
+  if (caixa) caixa.disabled = true;
+  const aviso = pagina.querySelector("[data-so-admin-aviso]");
+  if (aviso) aviso.hidden = false;
+}
+
+// Downloads (<a href="/api/...xlsx">) com login: o link comum não leva o token, então baixa por fetch.
+document.addEventListener("click", async (evento) => {
+  const link = evento.target.closest('a[href^="/api/"]');
+  if (!link || !auth.ativo) return;
+  evento.preventDefault();
+  try {
+    const token = await tokenAtual();
+    const resposta = await fetch(link.getAttribute("href"), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (resposta.status === 401) { guardarSessao(null); return mostrarLogin("Sua sessão terminou. Entre de novo."); }
+    if (!resposta.ok) throw new Error((await resposta.json().catch(() => ({}))).detail || `Erro ${resposta.status}`);
+    const nome = (resposta.headers.get("content-disposition") || "").match(/filename\*?=(?:UTF-8'')?"?([^";]+)/i);
+    const url = URL.createObjectURL(await resposta.blob());
+    const a = Object.assign(document.createElement("a"), { href: url, download: nome ? decodeURIComponent(nome[1]) : "extracao.xlsx" });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  } catch (erro) { toast(erro.message, true); }
+});
+
+// ---------------------------------------------------------------- tela de login
+const telaLogin = document.getElementById("tela-login");
+
+function mensagemLogin(texto, erro = true) {
+  const p = document.getElementById("login-mensagem");
+  p.textContent = texto || "";
+  p.hidden = !texto;
+  p.classList.toggle("login__mensagem--ok", !erro);
+}
+
+function mostrarFormLogin(qual) {
+  ["form-login", "form-senha", "form-esqueci"].forEach((id) => { document.getElementById(id).hidden = id !== qual; });
+}
+
+function mostrarLogin(mensagem, erro = true) {
+  document.body.classList.add("sem-login");
+  telaLogin.hidden = false;
+  mostrarFormLogin("form-login");
+  mensagemLogin(mensagem, erro);
+  telaLogin.querySelector('#form-login [name="email"]').focus();
+}
+
+async function entrouNoSistema() {
+  auth.usuario = await api("/api/eu");
+  telaLogin.hidden = true;
+  document.body.classList.remove("sem-login");
+  mensagemLogin("");
+  aplicarPapel();
+  if (!location.hash || location.hash === "#/") {
+    location.hash = auth.usuario.papel === "visualizador" ? "#/historico" : "#/arquivos";
+  }
+  rotear();
+}
+
+document.getElementById("form-login").addEventListener("submit", async (evento) => {
+  evento.preventDefault();
+  const form = evento.currentTarget;
+  if (!form.checkValidity()) return form.reportValidity();
+  const botao = form.querySelector('[type="submit"]');
+  botao.disabled = true;
+  try {
+    guardarSessao(await chamarAuth("/token?grant_type=password",
+      { corpo: { email: form.elements.email.value.trim(), password: form.elements.senha.value } }));
+    form.elements.senha.value = "";
+    await entrouNoSistema();
+  } catch (erro) {
+    guardarSessao(null);
+    mensagemLogin(/sem acesso|Entre de novo/.test(erro.message)
+      ? "Seu usuário não tem acesso ativo ao sistema. Fale com o administrador." : erro.message);
+  } finally { botao.disabled = false; }
+});
+
+document.getElementById("form-senha").addEventListener("submit", async (evento) => {
+  evento.preventDefault();
+  const form = evento.currentTarget;
+  if (!form.checkValidity()) return form.reportValidity();
+  if (form.elements.senha.value !== form.elements.confirmacao.value) return mensagemLogin("As duas senhas não são iguais.");
+  try {
+    await chamarAuth("/user", { metodo: "PUT", token: auth.sessao?.access_token, corpo: { password: form.elements.senha.value } });
+    form.reset();
+    await entrouNoSistema();
+  } catch (erro) { mensagemLogin(erro.message); }
+});
+
+document.getElementById("login-esqueci").addEventListener("click", () => { mensagemLogin(""); mostrarFormLogin("form-esqueci"); });
+document.getElementById("esqueci-voltar").addEventListener("click", () => { mensagemLogin(""); mostrarFormLogin("form-login"); });
+document.getElementById("form-esqueci").addEventListener("submit", async (evento) => {
+  evento.preventDefault();
+  const form = evento.currentTarget;
+  if (!form.checkValidity()) return form.reportValidity();
+  try {
+    await chamarAuth("/recover?redirect_to=" + encodeURIComponent(location.origin + "/"), { corpo: { email: form.elements.email.value.trim() } });
+    mostrarFormLogin("form-login");
+    mensagemLogin("Se o e-mail tiver acesso, o link para criar a senha chega em alguns minutos.", false);
+  } catch (erro) { mensagemLogin(erro.message); }
+});
+
+document.getElementById("usuario-sair").addEventListener("click", async () => {
+  if (temAlteracoes() && !window.confirm("Há alterações não gravadas nesta tela. Sair mesmo assim?")) return;
+  const token = auth.sessao?.access_token;
+  guardarSessao(null);
+  auth.usuario = null;
+  if (token) chamarAuth("/logout", { token }).catch(() => {});
+  app.innerHTML = "";
+  document.getElementById("usuario").hidden = true;
+  mostrarLogin("Você saiu do sistema.", false);
+});
+
+// Link do e-mail (convite ou "esqueci a senha"): o Supabase volta com os tokens no endereço (#access_token=...).
+function sessaoDoEndereco() {
+  const hash = location.hash.replace(/^#/, "");
+  if (!/(^|&)(access_token|error)=/.test(hash)) return null;
+  const p = new URLSearchParams(hash);
+  history.replaceState(null, "", location.pathname + location.search);
+  if (p.get("error")) return { erro: p.get("error_description") || "O link do e-mail não vale mais. Peça um novo." };
+  return { dados: { access_token: p.get("access_token"), refresh_token: p.get("refresh_token"), expires_in: p.get("expires_in") },
+           tipo: p.get("type") };
+}
+
 // ---------------------------------------------------------------- início
-window.addEventListener("hashchange", rotear);
-if (!location.hash) location.hash = "#/arquivos";
-rotear();
+async function iniciarSistema() {
+  const config = await fetch("/api/auth/config").then((r) => r.json()).catch(() => ({ ativo: false }));
+  Object.assign(auth, { ativo: Boolean(config.ativo), url: config.supabase_url, anon: config.anon_key, convites: Boolean(config.convites) });
+  window.addEventListener("hashchange", () => { if (!auth.ativo || auth.usuario) rotear(); });
+  if (!auth.ativo) {  // computador local: sem login, como sempre
+    auth.usuario = null;
+    aplicarPapel();
+    if (!location.hash) location.hash = "#/arquivos";
+    return rotear();
+  }
+  const doLink = sessaoDoEndereco();
+  if (doLink?.erro) return mostrarLogin(doLink.erro);
+  if (doLink) {
+    guardarSessao(doLink.dados);
+    if (["invite", "recovery", "signup"].includes(doLink.tipo)) {
+      document.body.classList.add("sem-login");
+      telaLogin.hidden = false;
+      mostrarFormLogin("form-senha");
+      document.getElementById("senha-explicacao").textContent = doLink.tipo === "recovery"
+        ? "Crie uma senha nova para entrar no sistema." : "Bem-vindo! Crie sua senha para entrar no sistema.";
+      return;
+    }
+  } else {
+    auth.sessao = lerSessao();
+  }
+  if (!(await tokenAtual())) return mostrarLogin();
+  try { await entrouNoSistema(); } catch (erro) { if (!telaLogin.hidden) return; mostrarLogin(erro.message); }
+}
+
+iniciarSistema();

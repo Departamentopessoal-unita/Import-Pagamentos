@@ -8,8 +8,9 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
-from . import db, processos, servico, uau
+from . import acesso, db, processos, servico, uau
 from .config import BASE_DIR, COLUNAS_IMPORTACAO, DATA_DIR, MARKA, MIRAUS, ROTAS_PROCESSO
 from .parsers import ArquivoInvalido, normalizar, so_digitos
 
@@ -17,6 +18,22 @@ WEB_DIR = BASE_DIR / "web"
 TEMP_DIR = DATA_DIR / "tmp"
 
 app = FastAPI(title="Importação de Pagamentos ERP UAU", version="2.1.0")
+
+
+@app.middleware("http")
+async def login_e_permissao(request: Request, call_next):
+    """Com o login ligado (versão publicada), toda chamada /api/ precisa de um usuário com o papel exigido."""
+    try:
+        usuario = await run_in_threadpool(acesso.autorizar, request.method, request.url.path,
+                                          request.headers.get("authorization"))
+    except acesso.SemAcesso as erro:
+        return JSONResponse(status_code=erro.status, content={"detail": str(erro)})
+    request.state.usuario = usuario
+    marca = db.usuario_atual.set(usuario["id"] if usuario else None)
+    try:
+        return await call_next(request)
+    finally:
+        db.usuario_atual.reset(marca)
 
 
 @app.middleware("http")
@@ -32,8 +49,10 @@ async def sem_cache_nas_telas(request: Request, call_next):
 def _iniciar() -> None:
     db.inicializar()
     # Aquece o cache da UAU em segundo plano (empresas, obras e as pessoas do último envio), para a primeira tela
-    # depois de iniciar o sistema não esperar essas consultas.
-    threading.Thread(target=_aquecer_cache_uau, daemon=True, name="uau-aquecer").start()
+    # depois de iniciar o sistema não esperar essas consultas. Na versão publicada não: lá nada roda depois da
+    # resposta, e o cache compartilhado fica no banco.
+    if not uau.sem_segundo_plano():
+        threading.Thread(target=_aquecer_cache_uau, daemon=True, name="uau-aquecer").start()
 
 
 def _aquecer_cache_uau() -> None:
@@ -61,6 +80,11 @@ def _sem_erro(funcao, *args):
         return funcao(*args)
     except uau.ErroUAU:
         return None
+
+
+@app.exception_handler(acesso.SemAcesso)
+def _sem_acesso(_, exc: acesso.SemAcesso):
+    return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
 
 
 @app.exception_handler(ArquivoInvalido)
@@ -125,6 +149,71 @@ class TipoLancamento(BaseModel):
 # ---------------------------------------------------------------------------
 # Status e preenchimentos
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Login e usuários
+# ---------------------------------------------------------------------------
+@app.get("/api/auth/config")
+def configuracao_login() -> Dict[str, Any]:
+    """Pública: diz à tela se há login e onde fica o Supabase (a anon key é pública por natureza)."""
+    return acesso.configuracao_publica()
+
+
+@app.get("/api/eu")
+def eu(request: Request) -> Dict[str, Any]:
+    usuario = request.state.usuario
+    if not usuario:  # login desligado (computador local): acesso completo, como sempre foi
+        return {"login": False, "papel": "admin", "email": None, "nome": None}
+    return {"login": True, **usuario}
+
+
+class PerfilUsuario(BaseModel):
+    papel: str
+    ativo: bool = True
+    nome: Optional[str] = Field(default=None, max_length=120)
+
+
+class Convite(BaseModel):
+    email: str = Field(min_length=5, max_length=200)
+    papel: str = "visualizador"
+    nome: Optional[str] = Field(default=None, max_length=120)
+
+
+def _exige_banco_publicado() -> None:
+    if not db.POSTGRES:
+        raise HTTPException(status_code=501, detail="Usuários só existem na versão publicada (Supabase).")
+
+
+@app.get("/api/usuarios")
+def listar_usuarios() -> List[Dict[str, Any]]:
+    _exige_banco_publicado()
+    return db.listar_perfis()
+
+
+@app.put("/api/usuarios/{id_usuario}")
+def salvar_usuario(id_usuario: str, dados: PerfilUsuario, request: Request) -> Dict[str, Any]:
+    _exige_banco_publicado()
+    if dados.papel not in acesso.PAPEIS:
+        raise HTTPException(status_code=400, detail="Papel inválido.")
+    perdendo_admin = dados.papel != "admin" or not dados.ativo
+    if perdendo_admin and (db.obter_perfil(id_usuario) or {}).get("papel") == "admin" \
+            and db.qtd_admins_ativos(exceto=id_usuario) == 0:
+        raise HTTPException(status_code=409, detail="Precisa sobrar pelo menos um administrador ativo.")
+    if not db.salvar_perfil(id_usuario, dados.papel, dados.ativo, (dados.nome or "").strip()):
+        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+    acesso.esquecer_cache()  # o papel novo vale já na próxima chamada
+    return {"ok": True}
+
+
+@app.post("/api/usuarios/convite", status_code=201)
+def convidar_usuario(dados: Convite, request: Request) -> Dict[str, Any]:
+    _exige_banco_publicado()
+    if dados.papel not in acesso.PAPEIS:
+        raise HTTPException(status_code=400, detail="Papel inválido.")
+    id_usuario = acesso.convidar(dados.email.strip().lower(), str(request.base_url).rstrip("/") + "/")
+    db.salvar_perfil(id_usuario, dados.papel, True, (dados.nome or "").strip())
+    return {"ok": True, "id": id_usuario}
+
+
 @app.get("/api/status")
 def status() -> Dict[str, Any]:
     return {
@@ -631,6 +720,18 @@ def gerar_processos(id_registro: int, dados: Optional[GerarProcessos] = None) ->
     return processos.iniciar(id_registro, dados.numeros if dados else None)
 
 
+@app.post("/api/historico/{id_registro}/processos/proxima")
+def proxima_linha_processo(id_registro: int) -> Dict[str, Any]:
+    """Versão publicada (passo a passo): envia a próxima linha da fila e devolve a situação. A tela chama em sequência."""
+    return processos.proxima_linha(id_registro)
+
+
+@app.delete("/api/historico/{id_registro}/processos/envio")
+def cancelar_envio_processos(id_registro: int) -> Dict[str, Any]:
+    """Passo a passo: desiste das linhas que ainda não foram enviadas (continuam pendentes)."""
+    return processos.cancelar_envio(id_registro)
+
+
 @app.get("/api/historico/{id_registro}/processos/{numero}/previa")
 def previa_processo(id_registro: int, numero: int) -> Dict[str, Any]:
     """O corpo que será enviado ao GerarProcesso para uma linha (para conferência; não envia nada)."""
@@ -702,9 +803,11 @@ def obter_processos_uau() -> Dict[str, Any]:
 
 
 @app.put("/api/configuracoes/processos-uau")
-def salvar_processos_uau(dados: ProcessosUau) -> Dict[str, Any]:
+def salvar_processos_uau(dados: ProcessosUau, request: Request) -> Dict[str, Any]:
     if dados.rota not in ROTAS_PROCESSO:
         raise HTTPException(status_code=400, detail="Rota de envio inválida.")
+    if dados.liberado != bool(db.obter_processos_uau().get("liberado")):
+        acesso.exige_admin(request.state.usuario, "liberar ou travar o envio à UAU")
     db.salvar_processos_uau({"liberado": dados.liberado, "rota": dados.rota,
                              "numero_nota_teste": dados.numero_nota_teste.strip(),
                              "aplicacao_teste": dados.aplicacao_teste.strip()})

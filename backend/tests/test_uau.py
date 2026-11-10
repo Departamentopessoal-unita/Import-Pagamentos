@@ -25,6 +25,24 @@ UAU_PASSWORD='senha-fake'
 """
 
 
+def test_ler_acesso_pelas_variaveis_de_ambiente():
+    import os
+    falsos = {"UAU_BASE_URL": "https://servidor.exemplo/uauAPI", "UAU_INTEGRATION_TOKEN": "token-fake",
+              "UAU_LOGIN": "USUARIO", "UAU_PASSWORD": "senha-fake"}
+    antes = {k: os.environ.get(k) for k in falsos}
+    try:
+        os.environ.update(falsos)
+        assert uau.ler_acesso() == falsos  # versão publicada: não precisa do arquivo da pasta 06
+        os.environ["UAU_PASSWORD"] = ""
+        assert uau.acesso_do_ambiente() is None  # faltando uma: volta para o arquivo
+    finally:
+        for k, v in antes.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def test_ler_acesso_remove_aspas_e_ignora_comentarios():
     acesso = uau.ler_acesso(_arquivo_acesso(EXEMPLO))
     assert acesso["UAU_BASE_URL"] == "https://servidor.exemplo/uauAPI"

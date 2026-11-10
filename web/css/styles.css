@@ -1079,3 +1079,63 @@ table.planilha, table.ranking, .tabela-cargos, .tabela-processos { font-size: 14
 .nav { gap: 6px; }
 .nav a { font-size: 16px; font-weight: 500; padding: 9px 16px; }
 @media (max-width: 760px) { .nav a { font-size: 15px; padding: 8px 12px; } .brand__logo { height: 28px; } }
+
+/* ------------------------------------------------------------------ Login e usuário (versão publicada) */
+.usuario { justify-self: end; display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--ink-300); font-size: 14px; }
+.usuario__nome { color: #fff; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.usuario__papel { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: rgb(255 255 255 / .1); color: var(--ink-200); }
+.usuario__sair { background: none; border: 1px solid rgb(255 255 255 / .25); color: #fff; border-radius: var(--radius-control);
+  padding: 5px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.usuario__sair:hover { background: var(--header-hover); }
+
+body.sem-login .topbar .nav, body.sem-login .topbar .usuario, body.sem-login #app { visibility: hidden; }
+.login { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px;
+  background: radial-gradient(1200px 600px at 50% -10%, rgb(254 80 0 / .10), transparent 60%), var(--bg); overflow-y: auto; }
+.login[hidden] { display: none; }
+.login__caixa { width: min(400px, 100%); background: var(--surface); border-radius: var(--radius-card); box-shadow: var(--shadow-overlay);
+  overflow: hidden; }
+.login__logo { display: block; width: 100%; height: 78px; margin: 0; padding: 22px 28px; box-sizing: border-box; object-fit: contain;
+  object-position: left center; background: var(--brand-ink, #231f20); }
+.login__titulo { font-family: var(--display); font-size: 19px; font-weight: 600; margin: 22px 28px 4px; color: var(--text); }
+.login__form { display: flex; flex-direction: column; gap: 14px; padding: 14px 28px 8px; }
+.login__form[hidden] { display: none; }
+.login__form .btn--grande { width: 100%; justify-content: center; margin-top: 4px; }
+.login__link { background: none; border: 0; color: var(--primary-hover); font: inherit; font-size: 14px; cursor: pointer; padding: 4px; align-self: center; }
+.login__link:hover { text-decoration: underline; }
+.login__mensagem { margin: 6px 28px 0; padding: 10px 12px; border-radius: var(--radius-control); background: var(--error-soft);
+  color: var(--error); font-size: 14px; }
+.login__mensagem--ok { background: var(--success-soft); color: var(--success); }
+.login__caixa > :last-child { margin-bottom: 26px; }
+
+/* Visualizador: sem a tela de envio de arquivos */
+body[data-papel="visualizador"] .nav a[data-rota="arquivos"] { display: none; }
+
+/* Usuários (Parâmetros) */
+.parametro--largo { grid-column: 1 / -1; }
+.tabela--usuarios input[type="text"], .tabela--usuarios select { height: 34px; padding: 0 10px; border: 1px solid var(--border);
+  border-radius: var(--radius-control); font: inherit; font-size: 14px; max-width: 100%; }
+.usuarios-convite { display: grid; grid-template-columns: 2fr 1.5fr 1fr auto; gap: 12px; align-items: end; margin-top: 16px; }
+.usuarios-convite[hidden] { display: none; }
+@media (max-width: 760px) {
+  .usuarios-convite { grid-template-columns: 1fr; }
+  .usuario__nome { display: none; }
+}
+/* Topo com o usuário logado: coluna própria à direita, menu continua centralizado */
+.topbar__inner { grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); }
+.usuario { grid-column: 3; grid-row: 1; }
+.usuario__nome { max-width: 140px; }
+@media (max-width: 1280px) {
+  .topbar__inner { grid-template-columns: auto minmax(0, 1fr) auto; }
+}@media (max-width: 1440px) {
+  .topbar__inner:has(.usuario:not([hidden])) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .topbar__inner:has(.usuario:not([hidden])) .nav { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+}@media (max-width: 1440px) {
+  .topbar__inner:has(.usuario:not([hidden])) .nav { justify-content: safe center; }
+  .topbar__inner:has(.usuario:not([hidden])) .nav a { padding-left: 12px; padding-right: 12px; }
+  .usuario__papel { display: none; }
+}@media (max-width: 1440px) {
+  .topbar__inner:has(.usuario:not([hidden])) .brand__titulo { font-size: 14px; }
+  .topbar__inner:has(.usuario:not([hidden])) .nav a { padding-left: 10px; padding-right: 10px; }
+}
+/* Gerar Processos (versão publicada): envio pausado à espera de Continuar / Cancelar */
+.aviso-status--pausado { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }

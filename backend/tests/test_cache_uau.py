@@ -55,6 +55,50 @@ def test_cache_vencido_responde_na_hora_e_atualiza_em_segundo_plano():
     _limpar()
 
 
+def test_versao_publicada_cache_no_banco_e_sem_segundo_plano():
+    """Vercel: o cache é compartilhado pelo banco (outra instância aproveita), vencido é atualizado na hora (sem
+    thread) e, com a UAU fora, vale o guardado até a idade máxima."""
+    from backend.app import db
+    _limpar()
+    banco = {}  # imita a tabela uau_cache
+    chamadas = []
+    versao = {"n": 1, "fora": False}
+
+    def chamar(rota, corpo):
+        chamadas.append(rota)
+        if versao["fora"]:
+            raise uau.ErroUAU("UAU fora do ar")
+        if rota.startswith("Pessoas/"):
+            return [{"CpfPessoa": "11111111111", "CodigoPessoa": 10, "NomePessoa": "X"}]
+        return [{"Codigo_emp": versao["n"]}]
+
+    ler = lambda chaves: {k: banco[k] for k in chaves if k in banco}  # noqa: E731
+    gravar = lambda valores: banco.update({k: (time.time(), v) for k, v in valores.items()})  # noqa: E731
+    threads_antes = uau.threading.active_count()
+    with _trocar(uau, chamar=chamar, sem_segundo_plano=lambda: True), \
+            _trocar(db, cache_uau_ler=ler, cache_uau_gravar=gravar):
+        assert uau.consultar("empresas") == [{"Codigo_emp": 1}] and len(chamadas) == 1
+        uau._cache.clear()  # outra instância da Vercel (memória vazia)
+        assert uau.consultar("empresas") == [{"Codigo_emp": 1}] and len(chamadas) == 1  # veio do banco
+        chave = next(iter(banco))
+        banco[chave] = (time.time() - uau.VALIDADE_CACHE_SEGUNDOS - 1, banco[chave][1])
+        uau._cache.clear()
+        versao["n"] = 2
+        assert uau.consultar("empresas") == [{"Codigo_emp": 2}]  # vencido: atualizado na hora, não depois
+        assert uau.threading.active_count() == threads_antes  # nenhuma thread de segundo plano
+        banco[chave] = (time.time() - uau.VALIDADE_CACHE_SEGUNDOS - 1, banco[chave][1])
+        uau._cache.clear()
+        versao["fora"] = True
+        assert uau.consultar("empresas") == [{"Codigo_emp": 2}]  # UAU fora: segue com o guardado
+        versao["fora"] = False
+
+        assert len(uau.pessoas_por_cpf(["11111111111"])["11111111111"]) == 1
+        uau._pessoas.clear()
+        antes = len(chamadas)
+        assert len(uau.pessoas_por_cpf(["11111111111"])["11111111111"]) == 1 and len(chamadas) == antes  # do banco
+    _limpar()
+
+
 def test_cpf_sem_cadastro_e_consultado_de_novo():
     _limpar()
     cadastrados = {"11111111111"}

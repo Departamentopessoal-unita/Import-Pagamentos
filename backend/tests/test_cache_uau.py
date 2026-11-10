@@ -99,6 +99,44 @@ def test_versao_publicada_cache_no_banco_e_sem_segundo_plano():
     _limpar()
 
 
+def test_atualizar_dados_da_uau_descarta_o_guardado():
+    """Cadastrou um vínculo no planejamento da UAU: "Atualizar dados da UAU" faz a próxima tela ler de novo, inclusive
+    nas outras instâncias da Vercel (que só têm a memória delas)."""
+    from backend.app import db
+    _limpar()
+    versao = {"n": 1}
+
+    def chamar(rota, corpo):
+        return [{"Codigo_emp": versao["n"]}]
+
+    with _trocar(uau, chamar=chamar):  # sistema local
+        assert uau.consultar("empresas") == [{"Codigo_emp": 1}]
+        versao["n"] = 2
+        assert uau.consultar("empresas") == [{"Codigo_emp": 1}]  # guardado
+        uau.esquecer_cache()
+        assert uau.consultar("empresas") == [{"Codigo_emp": 2}]  # lido de novo na hora
+
+    _limpar()
+    banco, config = {}, {}
+    ler = lambda chaves: {k: banco[k] for k in chaves if k in banco}  # noqa: E731
+    gravar = lambda valores: banco.update({k: (time.time(), v) for k, v in valores.items()})  # noqa: E731
+    with _trocar(uau, chamar=chamar, sem_segundo_plano=lambda: True), \
+            _trocar(db, cache_uau_ler=ler, cache_uau_gravar=gravar, cache_uau_limpar=banco.clear,
+                    obter_config=config.get, _salvar_config=config.__setitem__):
+        versao["n"] = 3
+        assert uau.consultar("empresas") == [{"Codigo_emp": 3}]
+        memoria_da_outra_instancia = dict(uau._cache)
+        time.sleep(0.01)
+        uau.esquecer_cache()  # clicado numa instância
+        assert banco == {} and config[uau.CHAVE_LIMPEZA] > 0
+        uau._cache.update(memoria_da_outra_instancia)  # outra instância ainda tem o valor antigo na memória
+        uau._limpeza["lido_em"] = 0  # e relê o momento da limpeza no banco
+        versao["n"] = 4
+        assert uau.consultar("empresas") == [{"Codigo_emp": 4}]  # não usa o antigo
+    uau._limpeza.update(momento=0.0, lido_em=0.0)
+    _limpar()
+
+
 def test_cpf_sem_cadastro_e_consultado_de_novo():
     _limpar()
     cadastrados = {"11111111111"}

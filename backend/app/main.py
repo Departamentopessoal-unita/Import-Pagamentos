@@ -875,6 +875,14 @@ def testar_uau() -> Dict[str, Any]:
     return {"ok": True, "mensagem": "Conexão com a UAU realizada."}
 
 
+@app.post("/api/uau/atualizar")
+def atualizar_dados_uau() -> Dict[str, Any]:
+    """"Atualizar dados da UAU": descarta o que estava guardado (planejamento, obras, pessoas, CAP) para as próximas
+    telas lerem a UAU de novo — por exemplo, depois de inserir um vínculo no planejamento da obra."""
+    uau.esquecer_cache()
+    return {"ok": True}
+
+
 @app.get("/api/uau/planejamento-obra")
 def planejamento_obra_uau(empresa: int, obra: str, atualizar: str = "") -> Dict[str, Any]:
     return uau.planejamento_obra(empresa, obra, atualizar == "1")

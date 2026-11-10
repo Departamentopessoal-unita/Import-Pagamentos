@@ -274,10 +274,45 @@ async function rotear() {
     if (nome === "preenchimentos" && !SUBS_PREENCHIMENTOS.includes(sub)) return irPara("#/preenchimentos/empresas");
     if (nome === "importacao" && !["planilha", "encargos"].includes(sub)) return irPara("#/importacao/planilha");
     await VIEWS[nome](sub, extra);
+    if (location.hash === hashAtual) inserirBarraUau(nome, sub);
   } catch (erro) {
     app.innerHTML = `<div class="card"><p>Não foi possível carregar a página: ${esc(erro.message)}</p></div>`;
   }
   app.focus({ preventScroll: true });
+}
+
+// "Atualizar dados da UAU": o sistema guarda por um tempo o que lê da UAU (planejamento das obras até 2 h, obras,
+// pessoas). Depois de cadastrar algo no ERP (ex.: um vínculo no planejamento), este botão faz o sistema ler de novo.
+const TELAS_COM_UAU = { importacao: null, validacoes: null, preenchimentos: ["cargos", "colaboradores", "beneficios"] };
+
+function inserirBarraUau(nome, sub) {
+  if (!(nome in TELAS_COM_UAU) || (TELAS_COM_UAU[nome] && !TELAS_COM_UAU[nome].includes(sub))) return;
+  if (document.body.dataset.papel === "visualizador" || app.querySelector(".barra-uau")) return;
+  const cabecalho = app.querySelector(".pagina__cabecalho, .cabecalho-compacto");
+  if (!cabecalho) return;
+  const barra = document.createElement("div");
+  barra.className = "barra-uau";
+  barra.innerHTML = `<span>Cadastrou ou alterou algo na UAU agora (vínculo no planejamento, pessoa, obra)?
+      O sistema guarda essas informações por até 2 horas.</span>
+    <button class="btn btn--secondary btn--sm" type="button" data-atualizar-uau data-leitura
+      title="Lê de novo na UAU o planejamento das obras, as obras, as pessoas e o CAP dos insumos">↻ Atualizar dados da UAU</button>`;
+  cabecalho.after(barra);
+  barra.querySelector("[data-atualizar-uau]").addEventListener("click", async (evento) => {
+    const botao = evento.currentTarget;
+    if (temAlteracoes() && !window.confirm("Há alterações não gravadas nesta tela. Atualizar mesmo assim (elas se perdem)?")) return;
+    botao.disabled = true;
+    botao.textContent = "Atualizando…";
+    try {
+      await api("/api/uau/atualizar", { method: "POST" });
+      rascunhoAtual = null;
+      await rotear();  // a tela é montada de novo, já com a UAU relida
+      toast("Dados da UAU atualizados: a tela foi conferida de novo com o que está no ERP agora.");
+    } catch (erro) {
+      toast(erro.message, true);
+      botao.disabled = false;
+      botao.textContent = "↻ Atualizar dados da UAU";
+    }
+  });
 }
 
 function montar(templateId) {

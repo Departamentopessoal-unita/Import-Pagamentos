@@ -1139,3 +1139,7 @@ body[data-papel="visualizador"] .nav a[data-rota="arquivos"] { display: none; }
 }
 /* Gerar Processos (versão publicada): envio pausado à espera de Continuar / Cancelar */
 .aviso-status--pausado { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+/* "Atualizar dados da UAU": logo abaixo do título nas telas que dependem do que foi lido da UAU */
+.barra-uau { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+  margin: 0 0 14px; padding: 8px 14px; border: 1px solid var(--border); border-radius: var(--radius-control);
+  background: var(--surface); color: var(--muted); font-size: 13px; }

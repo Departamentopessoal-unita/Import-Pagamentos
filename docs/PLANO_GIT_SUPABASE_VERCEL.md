@@ -210,6 +210,13 @@ A coluna **Quem** indica se o passo é seu (contas, chaves, cliques nos painéis
 
 ### Etapa F — Migração dos dados e virada
 
+> **Status em 10/11/2026:** F1 e F2 feitos.
+> - O script `ferramentas/migrar_para_supabase.py` copiou o banco local para o Supabase e conferiu: 17 tabelas iguais, 10 gravações, 216 processos da UAU.
+> - O envio à UAU ficou travado no Supabase.
+> - Falta F3: conferir o Histórico e os processos no sistema publicado e, depois, o admin libera o envio.
+> - Falta F4: deixar de usar o sistema local.
+> - Atenção: o Supabase está em `us-east-1` (EUA) e a Vercel em `gru1`. Avaliar a velocidade; se ficar lenta, mudar a região da Vercel ou do banco.
+
 | # | Quem | Passo |
 |---|---|---|
 | F1 | Eu | Script que copia o banco atual (SQLite) para o Supabase: lotes, Histórico, processos já gerados na UAU, DE/PARA, classificações, guias, parâmetros e banco/conta. Depois, ele confere contagens e totais. |

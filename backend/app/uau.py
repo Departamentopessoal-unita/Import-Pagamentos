@@ -273,7 +273,7 @@ def cap_dos_insumos(codigos: List[str]) -> Dict[str, Optional[str]]:
     agora = time.time()
     resultado: Dict[str, Optional[str]] = {}
     for codigo in sorted({str(c).strip().upper() for c in codigos if c}):
-        if codigo in _caps and agora - _caps[codigo][0] < VALIDADE_CACHE_SEGUNDOS:
+        if codigo in _caps and agora - _caps[codigo][0] < VALIDADE_CACHE_SEGUNDOS and _vale(_caps[codigo][0]):
             resultado[codigo] = _caps[codigo][1]
             continue
         registros = chamar("InsumosGeral/ConsultarInsumosGeral",
@@ -450,6 +450,43 @@ def _chave_texto(chave: Tuple[str, str]) -> str:
     return f"{chave[0]}|{chave[1]}"
 
 
+# "Atualizar dados da UAU": descarta tudo que foi guardado antes deste momento. Na versão publicada o momento fica no
+# banco, para valer em todas as instâncias da Vercel (cada uma tem a sua memória); é relido a cada 15 s no máximo.
+CHAVE_LIMPEZA = "uau_cache_limpo_em"
+_limpeza = {"momento": 0.0, "lido_em": 0.0}
+
+
+def _limpo_em() -> float:
+    if not sem_segundo_plano():
+        return _limpeza["momento"]
+    agora = time.time()
+    if agora - _limpeza["lido_em"] > 15:
+        from . import db
+        _limpeza["momento"] = float(db.obter_config(CHAVE_LIMPEZA) or 0)
+        _limpeza["lido_em"] = agora
+    return _limpeza["momento"]
+
+
+def _vale(momento: float) -> bool:
+    """O valor guardado nesse momento ainda vale (não foi descartado por "Atualizar dados da UAU")."""
+    return momento >= _limpo_em()
+
+
+def esquecer_cache() -> None:
+    """Descarta o que foi guardado da UAU (planejamento, obras, empresas, pessoas e CAP dos insumos): as próximas
+    telas consultam a UAU de novo. Usado depois de cadastrar algo no ERP (ex.: um vínculo no planejamento)."""
+    agora = time.time()
+    with _trava_cache:
+        _cache.clear()
+        _pessoas.clear()
+        _caps.clear()
+    _limpeza.update(momento=agora, lido_em=agora)
+    if sem_segundo_plano():
+        from . import db
+        db.cache_uau_limpar()
+        db._salvar_config(CHAVE_LIMPEZA, agora)
+
+
 def _com_cache(chave: Tuple[str, str], buscar: Callable[[], Any], atualizar: bool = False,
                idade_maxima: float = IDADE_MAXIMA_CACHE_SEGUNDOS) -> Any:
     """Valor da consulta pelo cache (ver IDADE_MAXIMA_CACHE_SEGUNDOS). atualizar=True consulta na hora.
@@ -458,6 +495,8 @@ def _com_cache(chave: Tuple[str, str], buscar: Callable[[], Any], atualizar: boo
     from . import db
     publicado = sem_segundo_plano()
     guardado = _cache.get(chave)
+    if guardado and not _vale(guardado[0]):  # outra instância clicou em "Atualizar dados da UAU"
+        guardado = None
     if guardado is None and publicado and not atualizar:
         guardado = db.cache_uau_ler([_chave_texto(chave)]).get(_chave_texto(chave))
         if guardado:
@@ -546,7 +585,7 @@ def pessoas_por_cpf(cpfs: List[str]) -> Dict[str, List[Dict[str, Any]]]:
     agora = time.time()
 
     def idade(c: str) -> float:
-        return agora - _pessoas[c][0] if c in _pessoas else float("inf")
+        return agora - _pessoas[c][0] if c in _pessoas and _vale(_pessoas[c][0]) else float("inf")
 
     # Na hora: CPF nunca consultado, sem cadastro na UAU (pode ter sido cadastrado agora; reconsulta após
     # PESSOAS_SEM_CADASTRO_SEGUNDOS) ou guardado há mais da idade máxima.

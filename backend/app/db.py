@@ -1016,6 +1016,12 @@ def cache_uau_ler(chaves: List[str]) -> Dict[str, Tuple[float, Any]]:
     return {r["chave"]: (float(r["quando"]), _ler_json(r["valor"])) for r in linhas}
 
 
+def cache_uau_limpar() -> None:
+    if POSTGRES:
+        with transacao() as conn:
+            conn.execute("DELETE FROM uau_cache")
+
+
 def cache_uau_gravar(valores: Dict[str, Any]) -> None:
     if not POSTGRES or not valores:
         return

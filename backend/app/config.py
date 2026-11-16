@@ -123,8 +123,7 @@ ITEMPROCESSO_POR_CPF_PADRAO: list = []
 
 # Encargos (IMPORTAÇÃO ENCARGOS), na ordem de lançamento. "codigo" é o ITEMPROCESSO do encargo.
 # A guia de cada encargo é informada por empresa UAU em Preenchimentos e rateada pelos salários do mês.
-# INSS = TR00013 e FGTS = TR00004 de propósito (confirmado pela Controladoria em 10/2026), embora a
-# descrição desses insumos no cadastro da UAU esteja invertida.
+# INSS = TR00004 e FGTS = TR00013 (corrigido a pedido da Controladoria em 16/11/2026; antes estava o contrário).
 # Forma de pagamento de cada guia (Preenchimentos › Guias de encargos): o código colado vai para a parcela do
 # processo no UAU — código de barras em CodigoDeBarras (coluna CODIGOBARRAS da IMPORTAÇÃO) e Pix copia e cola em
 # PixCopiaCola (fora da planilha do modelo, que não tem coluna de Pix).
@@ -140,9 +139,9 @@ TIPO_PAGAMENTO_CODIGO_BARRAS = 20
 #   FGTS, IRRF, INSS -> IP00641 - Encargos sobre folha de pagamento
 #   Sindicato, SECONCI, PASI (seguro de vida) -> IP00642 - Sindicato/Seconsi referente à folha de pagamento
 ENCARGOS = [
-    {"id": "INSS", "nome": "INSS", "fornecedor": "MINISTERIO DA PREVIDENCIA SOCIAL", "codigo_fornecedor": 441, "codigo": "TR00013",
+    {"id": "INSS", "nome": "INSS", "fornecedor": "MINISTERIO DA PREVIDENCIA SOCIAL", "codigo_fornecedor": 441, "codigo": "TR00004",
      "vinculo": "IP00641"},
-    {"id": "FGTS", "nome": "FGTS", "fornecedor": "CAIXA ECONOMICA FEDERAL", "codigo_fornecedor": 3, "codigo": "TR00004",
+    {"id": "FGTS", "nome": "FGTS", "fornecedor": "CAIXA ECONOMICA FEDERAL", "codigo_fornecedor": 3, "codigo": "TR00013",
      "vinculo": "IP00641"},
     {"id": "IRRF", "nome": "IRRF", "fornecedor": "MINISTERIO DA FAZENDA", "codigo_fornecedor": 154, "codigo": "TR00005",
      "vinculo": "IP00641"},

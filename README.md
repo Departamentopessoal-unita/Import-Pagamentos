@@ -180,6 +180,45 @@ A aba **Informações ERP** lê dados direto da UAU pela API. Somente consulta: 
 - **Estrutura de Planejamento:** retirada do sistema por enquanto (consultar todas as obras deixava o sistema pesado). Referência para quando voltar: `Planejamento/ConsultarSaldoSIPlanejada` exige Empresa, Obra, Produto e Contrato; produto e contrato de cada obra podem ser lidos em `Planejamento/ConsultarServicoPlanejamentoPorObra` (campos `Prod_plt` e `Contrato_plt`).
 - **Testes offline:** `python -m backend.tests.test_uau`.
 
+## Insumo do INSS e do FGTS (16/11/2026)
+
+- Os códigos estavam invertidos. Agora são **INSS = TR00004** e **FGTS = TR00013** (`config.ENCARGOS`).
+- Gravações de encargos feitas antes continuam com o código antigo. Para corrigir uma gravação que ainda não virou processo no UAU, grave os encargos de novo.
+
+## Colaboradores excluídos, velocidade das telas e telas menores (13/11/2026)
+
+**Excluir colaborador (quem saiu da empresa):** em Preenchimentos › Colaboradores, cada linha tem o botão **Excluir**. Para excluir vários de uma vez, use as caixas de seleção e **Excluir selecionados**. A caixa do cabeçalho marca só as linhas visíveis: dá para filtrar por "demitido" e marcar todas. A situação na folha (ex.: Demitido) aparece abaixo do cargo.
+- A exclusão vale para **uma linha da aba**: CPF + empresa na contabilidade (`CPF|código`; `CPF|avulso` para quem está fora do Empregados). A mesma pessoa demitida numa empresa e trabalhando em outra (ex.: Miraus) continua visível na outra.
+- Nada é apagado. Classificação, destino e cadastro fora do Empregados continuam gravados, e a IMPORTAÇÃO não muda. A lista fica na configuração `colaboradores_excluidos`, sem tabela nova no banco.
+- **Restaurar:** a lista "Colaboradores excluídos da lista", no fim da aba, devolve a linha como estava.
+- **Volta sozinho:** se a pessoa tiver pagamento num envio feito depois da exclusão, vindo do mesmo envio de onde a linha vem, e não tiver outra linha à vista, ela reaparece com o selo "Voltou a receber". Assim nenhuma pendência da IMPORTAÇÃO fica escondida.
+- Rotas: `POST /api/depara/colaboradores/excluir` (`[{chave, nome, empresa}]`) e `POST /api/depara/colaboradores/restaurar` (`{chave}`). Ambas são de importador ou admin.
+
+**Velocidade:**
+- **Respostas comprimidas (gzip).** A lista de colaboradores caiu de 763 KB para 65 KB e o planejamento das obras de 1,1 MB para 102 KB.
+- **Cache da UAU na versão publicada.** Passados 30 minutos, a tela recebe na hora o que está guardado. O servidor indica no cabeçalho `X-Uau-Renovar` o que venceu, e a tela pede a atualização em `/api/uau/renovar`, numa chamada à parte que ninguém espera. É o mesmo comportamento do sistema local, que atualiza em segundo plano. Antes, na Vercel, a tela esperava a UAU (até ~30 s no planejamento de muitas obras). Fora de uma chamada da tela, o vencido continua sendo lido na hora.
+- **Obras da UAU numa chamada só** (`/api/uau/obras`), em vez de uma por empresa. Na Vercel, cada chamada pode abrir uma instância nova. Empresas e obras também ficam guardadas na tela por 10 minutos.
+- **"Atualizar dados da UAU"** agora também esquece o planejamento que a tela tinha guardado. Antes, o vínculo novo só aparecia ao recarregar a página.
+- **Colaboradores:**
+  - o item já classificado aparece na hora, e o planejamento só confere e libera a troca;
+  - o planejamento é pedido junto com os nomes da UAU, não depois;
+  - colaboradores excluídos não entram na consulta do planejamento.
+- **Guias de encargos e IMPORTAÇÃO ENCARGOS:** as gravações de salário são lidas numa consulta só (`db.linhas_das_gravacoes`) e guardadas em memória enquanto não mudam. Antes era uma consulta por gravação, com todas as linhas, a cada abertura.
+- **Sinal de carregamento:** uma barra fina no topo enquanto há chamada em andamento, e "Carregando…" com indicador nos blocos ainda vazios. A tela não fica mais em branco.
+
+**Telas menores (revisão em 1366, 1280, 1024 e 768 px):**
+- **Colaboradores.** A tabela tinha 2.102 px e a coluna Item ficava no fim, com 52 px. Agora ela cabe em 1366 px:
+  - CPF e cargo ficam abaixo do nome;
+  - Empresa e Obra ficam numa coluna só;
+  - código e descrição do serviço ficam juntos;
+  - o campo Item tem pelo menos 140 px.
+- **Guias de encargos:**
+  - o cabeçalho (Empresa UAU, Base de rateio, INSS, FGTS…) fica preso no topo ao rolar;
+  - a grade cabe em 1366 px (antes transbordava);
+  - abaixo de 1250 px, quando cada empresa vira um cartão, cada campo mostra o próprio nome.
+- **Validações e "Como cada coluna é preenchida":** o texto quebra linha em vez de empurrar a tabela para fora da tela.
+- A página não rola para o lado em nenhuma das larguras. Em 768 px, as tabelas de Cargo e Validações rolam dentro da própria área.
+
 ## Benefício admissional (27/10/2026)
 
 - **Inserção de Arquivos › Benefício admissional (Excel):** planilha com Empresa e Obra (códigos do UAU), CPF, Função, Valor e Benefício (aceita também "Cargo", "Tipo do benefício", "Lançamento"; "Nome" é opcional). Envie sozinha; o Empregados é opcional (vale o do último envio, só para o banco/TIPOEMISSAO).

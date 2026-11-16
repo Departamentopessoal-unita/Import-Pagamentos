@@ -5,6 +5,7 @@ from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -18,6 +19,8 @@ WEB_DIR = BASE_DIR / "web"
 TEMP_DIR = DATA_DIR / "tmp"
 
 app = FastAPI(title="Importação de Pagamentos ERP UAU", version="2.1.0")
+# Respostas comprimidas: a lista de colaboradores e o planejamento das obras passam de 700 KB sem compressão.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 @app.middleware("http")
@@ -30,10 +33,16 @@ async def login_e_permissao(request: Request, call_next):
         return JSONResponse(status_code=erro.status, content={"detail": str(erro)})
     request.state.usuario = usuario
     marca = db.usuario_atual.set(usuario["id"] if usuario else None)
+    marca_renovar = uau.abrir_renovacao()
+    renovar = None
     try:
-        return await call_next(request)
+        resposta = await call_next(request)
     finally:
+        renovar = uau.fechar_renovacao(marca_renovar)
         db.usuario_atual.reset(marca)
+    if renovar:  # a tela recebeu dados guardados vencidos: ela pede a atualização à parte (/api/uau/renovar)
+        resposta.headers[uau.CABECALHO_RENOVAR] = renovar
+    return resposta
 
 
 @app.middleware("http")
@@ -504,6 +513,38 @@ def remover_colaborador_avulso(cpf: str) -> Dict[str, Any]:
     return {"ok": True}
 
 
+class ColaboradorExcluir(BaseModel):
+    chave: str = Field(min_length=12, max_length=40)  # "CPF|código da empresa na contabilidade" (ou "CPF|avulso")
+    nome: Optional[str] = None
+    empresa: Optional[str] = None
+
+
+def _chave_exclusao_valida(chave: str) -> str:
+    cpf, separador, empresa = chave.partition("|")
+    if not (separador and len(cpf) == 11 and cpf.isdigit() and (empresa in ("avulso", "") or empresa.isdigit())):
+        raise HTTPException(status_code=400, detail=f"Colaborador inválido: {chave}")
+    return chave
+
+
+@app.post("/api/depara/colaboradores/excluir")
+def excluir_colaboradores(itens: List[ColaboradorExcluir]) -> Dict[str, Any]:
+    """Tira da aba Colaboradores quem saiu da empresa (uma linha = CPF + empresa da contabilidade). Os dados gravados
+    (classificação, destino) ficam guardados: restaurar devolve a linha como estava; se a pessoa voltar a ter
+    pagamento, a linha reaparece sozinha."""
+    if not itens:
+        raise HTTPException(status_code=400, detail="Nenhum colaborador informado.")
+    linhas = [{"chave": _chave_exclusao_valida(i.chave), "cpf": i.chave.split("|")[0],
+               "nome": (i.nome or "").strip() or None, "empresa": (i.empresa or "").strip()[:120] or None} for i in itens]
+    return {"ok": True, "excluidos": db.excluir_colaboradores(linhas)}
+
+
+@app.post("/api/depara/colaboradores/restaurar")
+def restaurar_colaborador(item: ColaboradorExcluir) -> Dict[str, Any]:
+    if not db.restaurar_colaborador(_chave_exclusao_valida(item.chave)):
+        raise HTTPException(status_code=404, detail="Colaborador não está entre os excluídos.")
+    return {"ok": True}
+
+
 @app.post("/api/depara/colaboradores/limpar")
 def limpar_classificacoes(item: CpfsLimpar) -> Dict[str, Any]:
     return {"ok": True, "removidos": db.remover_classificacoes(item.cpfs)}
@@ -907,8 +948,20 @@ def planejamento_obras_uau(obras: str) -> Dict[str, Any]:
         except uau.ErroUAU as erro:
             return par, {"erro": str(erro)}
 
-    with ThreadPoolExecutor(max_workers=8) as execucao:
-        return dict(execucao.map(ler, pedidos))
+    return dict(uau.em_paralelo_com_contexto(ler, pedidos, max_workers=8))
+
+
+@app.get("/api/uau/obras")
+def obras_uau() -> List[Dict[str, Any]]:
+    """Obras ativas de todas as empresas numa chamada só (a tela separa por Empresa_obr). Antes era uma chamada
+    por empresa, e na Vercel cada chamada pode abrir uma instância nova."""
+    return uau.todas_as_obras()
+
+
+@app.get("/api/uau/renovar")
+def renovar_uau(chaves: str) -> Dict[str, Any]:
+    """Atualiza o cache das consultas que a tela recebeu vencidas (cabeçalho X-Uau-Renovar). A tela não espera."""
+    return {"renovadas": uau.renovar(chaves)}
 
 
 @app.get("/api/uau/consultas/{nome}")

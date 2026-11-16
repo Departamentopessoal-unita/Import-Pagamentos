@@ -7,6 +7,8 @@ Regras:
 - Somente rotas de consulta são permitidas (Consultar, Obter, Buscar, Exportar, Retornar, Listar).
 - O token de sessão vale por 59 minutos e é guardado somente em memória.
 """
+import base64
+import contextvars
 import json
 import os
 import ssl
@@ -487,8 +489,82 @@ def esquecer_cache() -> None:
         db._salvar_config(CHAVE_LIMPEZA, agora)
 
 
+# Renovação pedida pelo navegador (versão publicada, onde nada roda depois da resposta): o middleware abre a lista
+# da chamada; o que venceu e foi respondido com o guardado entra nela e volta no cabeçalho X-Uau-Renovar; a tela
+# chama /api/uau/renovar com essas chaves, sem esperar. Fora de uma chamada (lista None) o vencido é lido na hora.
+_a_renovar: contextvars.ContextVar = contextvars.ContextVar("uau_a_renovar", default=None)
+CABECALHO_RENOVAR = "X-Uau-Renovar"
+MAXIMO_RENOVAR = 120
+
+
+def _chave_renovavel(chave: Tuple[str, str]) -> bool:
+    nome, parametros = chave
+    return nome == "planejamento_obra" or nome in CONSULTAS
+
+
+def abrir_renovacao() -> Any:
+    return _a_renovar.set([])
+
+
+def fechar_renovacao(marca: Any) -> Optional[str]:
+    """Fecha a lista da chamada e devolve o valor do cabeçalho X-Uau-Renovar (ou None)."""
+    pendentes = _a_renovar.get() or []
+    _a_renovar.reset(marca)
+    if not pendentes:
+        return None
+    unicas = list(dict.fromkeys(pendentes))[:MAXIMO_RENOVAR]
+    texto = json.dumps([list(c) for c in unicas], separators=(",", ":"))
+    return base64.urlsafe_b64encode(texto.encode("utf-8")).decode("ascii")
+
+
+def em_paralelo_com_contexto(funcao: Callable[[Any], Any], itens: List[Any], max_workers: int) -> List[Any]:
+    """ThreadPoolExecutor.map que leva o contexto da chamada (a lista de renovação) para cada thread."""
+    contextos = [contextvars.copy_context() for _ in itens]
+    with ThreadPoolExecutor(max_workers=max_workers) as execucao:
+        return list(execucao.map(lambda par: par[0].run(funcao, par[1]), zip(contextos, itens)))
+
+
+def renovar(valor_cabecalho: str) -> int:
+    """Lê de novo na UAU as consultas listadas no cabeçalho X-Uau-Renovar e grava no cache. Só aceita as chaves que
+    o próprio sistema gera (planejamento de obra e as consultas de CONSULTAS); todas são de leitura."""
+    try:
+        chaves = json.loads(base64.urlsafe_b64decode(valor_cabecalho.encode("ascii")).decode("utf-8"))
+    except (ValueError, UnicodeError):
+        raise ConsultaInvalida("Lista de renovação inválida.") from None
+    if not isinstance(chaves, list):
+        raise ConsultaInvalida("Lista de renovação inválida.")
+    tarefas: List[Callable[[], Any]] = []
+    for item in chaves[:MAXIMO_RENOVAR]:
+        if not (isinstance(item, list) and len(item) == 2 and all(isinstance(x, str) for x in item)):
+            continue
+        nome, parametros = item
+        if nome == "planejamento_obra":
+            empresa, _, obra = parametros.partition("|")
+            if empresa.isdigit() and obra.strip() and len(obra) <= 20:
+                tarefas.append(lambda e=int(empresa), o=obra.strip(): planejamento_obra(e, o, atualizar=True))
+        elif nome == "obras" and parametros == "*":  # uma consulta traz as obras de todas as empresas
+            tarefas.append(lambda: consultar("obras", {"empresa": "1"}, atualizar=True))
+        elif nome in CONSULTAS and nome != "obras":
+            try:
+                filtros = json.loads(parametros)
+            except ValueError:
+                continue
+            if isinstance(filtros, dict) and all(isinstance(v, str) for v in filtros.values()):
+                tarefas.append(lambda n=nome, f=filtros: consultar(n, f, atualizar=True))
+
+    def rodar(tarefa: Callable[[], Any]) -> bool:
+        try:
+            tarefa()
+            return True
+        except ErroUAU:
+            return False  # UAU fora: continua valendo o guardado
+
+    with ThreadPoolExecutor(max_workers=6) as execucao:
+        return sum(execucao.map(rodar, tarefas))
+
+
 def _com_cache(chave: Tuple[str, str], buscar: Callable[[], Any], atualizar: bool = False,
-               idade_maxima: float = IDADE_MAXIMA_CACHE_SEGUNDOS) -> Any:
+               idade_maxima: float = IDADE_MAXIMA_CACHE_SEGUNDOS, renovar_como: Optional[Tuple[str, str]] = None) -> Any:
     """Valor da consulta pelo cache (ver IDADE_MAXIMA_CACHE_SEGUNDOS). atualizar=True consulta na hora.
     Versão publicada: o cache também fica no banco e, vencido, é atualizado na hora (sem segundo plano); se a UAU
     não responder, vale o que está guardado até a idade máxima."""
@@ -507,6 +583,13 @@ def _com_cache(chave: Tuple[str, str], buscar: Callable[[], Any], atualizar: boo
             return guardado[1]
         if not publicado:
             _atualizar_em_segundo_plano(chave, buscar, lambda valor: _cache.__setitem__(chave, (time.time(), valor)))
+            return guardado[1]
+        # Versão publicada, dentro de uma chamada da tela: responde com o guardado e o navegador pede a atualização
+        # numa chamada à parte (/api/uau/renovar), sem a tela esperar a UAU.
+        # renovar_como: como pedir de novo (ex.: a obra com as letras como estão na UAU; a chave usa maiúsculas).
+        pendentes = _a_renovar.get()
+        if pendentes is not None and _chave_renovavel(renovar_como or chave):
+            pendentes.append(renovar_como or chave)
             return guardado[1]
     # Várias telas pedindo a mesma consulta ao mesmo tempo: só uma vai à UAU, as outras esperam o resultado.
     pedido = time.time()
@@ -627,6 +710,12 @@ def _guardar_pessoas(achados: Dict[str, List[Dict[str, Any]]]) -> None:
         _pessoas[cpf] = (agora, lista)
 
 
+def todas_as_obras(atualizar: bool = False) -> List[Dict[str, Any]]:
+    """Obras ativas de todas as empresas (a UAU devolve todas numa consulta só; o mesmo cache de consultar("obras"))."""
+    config = CONSULTAS["obras"]
+    return _com_cache(("obras", "*"), lambda: chamar(config["rota"], config["corpo"]({"empresa": "1"})), atualizar)
+
+
 def descricoes_obras(empresas: List[int]) -> Dict[Tuple[int, str], str]:
     """Descrição de cada obra ativa das empresas pedidas: {(empresa, obra): descrição}."""
     descricoes: Dict[Tuple[int, str], str] = {}
@@ -646,7 +735,7 @@ def planejamento_obra(empresa: int, obra: str, atualizar: bool = False) -> Dict[
     empresa, obra = int(empresa), obra.strip()
     # Traz o saldo: o que está em memória vale no máximo IDADE_MAXIMA_PLANEJAMENTO_SEGUNDOS (depois, consulta na hora).
     return _com_cache(("planejamento_obra", f"{empresa}|{obra.upper()}"), lambda: _ler_planejamento(empresa, obra),
-                      atualizar, IDADE_MAXIMA_PLANEJAMENTO_SEGUNDOS)
+                      atualizar, IDADE_MAXIMA_PLANEJAMENTO_SEGUNDOS, renovar_como=("planejamento_obra", f"{empresa}|{obra}"))
 
 
 IDADE_MAXIMA_PLANEJAMENTO_SEGUNDOS = 2 * 60 * 60

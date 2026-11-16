@@ -36,7 +36,7 @@ def test_cada_guia_leva_o_seu_vencimento_e_codigo_para_todas_as_linhas_do_rateio
     por = {}
     for l in r["linhas"]:
         por.setdefault(l["ITEMPROCESSO"], []).append(l)
-    inss, fgts, irrf = por["TR00013"], por["TR00004"], por["TR00005"]
+    inss, fgts, irrf = por["TR00004"], por["TR00013"], por["TR00005"]
     assert len(inss) == 2 and {l["VENCIMENTO"] for l in inss} == {date(2026, 11, 20)}  # não o vencimento geral
     assert {l["CODIGOBARRAS"] for l in inss} == {BOLETO_ITAU} and not any(l["_pix"] for l in inss)
     assert {l["TIPOEMISSAO"] for l in inss} == {"Débito Eletrônico"} and {l["TIPOEMISSAO"] for l in fgts} == {None}
@@ -45,7 +45,7 @@ def test_cada_guia_leva_o_seu_vencimento_e_codigo_para_todas_as_linhas_do_rateio
     assert {(l["FORMAPAGAMENTO"], l["TIPOPAGAMENTO"]) for l in fgts} == {(None, None)}
     outro = processar_encargos(SALARIOS, guias, ENCARGOS, PARAMS,
                                {"8": {"INSS": {**pagamentos["8"]["INSS"], "codigo": BOLETO_SANTANDER}}}, PLANEJAMENTOS)
-    assert {l["FORMAPAGAMENTO"] for l in outro["linhas"] if l["ITEMPROCESSO"] == "TR00013"} == {31}
+    assert {l["FORMAPAGAMENTO"] for l in outro["linhas"] if l["ITEMPROCESSO"] == "TR00004"} == {31}
     assert {l["_pix"] for l in fgts} == {PIX} and not any(l["CODIGOBARRAS"] for l in fgts)
     assert all(l["_ok"] for l in inss + fgts)
     # IRRF sem vencimento: linhas incompletas e pendência apontando para a guia.
@@ -60,8 +60,8 @@ def test_guia_vencida_nao_entra():
     pagamentos = {"8": {"INSS": {"vencimento": date(2026, 10, 28), "forma": "", "codigo": ""},   # ontem
                         "FGTS": {"vencimento": date(2026, 10, 29), "forma": "", "codigo": ""}}}  # hoje: vale
     r = processar_encargos(SALARIOS, guias, ENCARGOS, PARAMS, pagamentos, PLANEJAMENTOS)
-    inss = [l for l in r["linhas"] if l["ITEMPROCESSO"] == "TR00013"]
-    fgts = [l for l in r["linhas"] if l["ITEMPROCESSO"] == "TR00004"]
+    inss = [l for l in r["linhas"] if l["ITEMPROCESSO"] == "TR00004"]
+    fgts = [l for l in r["linhas"] if l["ITEMPROCESSO"] == "TR00013"]
     assert all(not l["_ok"] and l["VENCIMENTO"] is None for l in inss)
     assert all(l["_ok"] and l["VENCIMENTO"] == date(2026, 10, 29) for l in fgts)
     assert [p["codigo"] for p in r["pendencias"] if p["nivel"] == "erro"] == ["GUIA_VENCIDA"]
@@ -77,7 +77,7 @@ def test_encargo_vai_no_vinculo_dele_e_obra_administrativa_segue_a_composicao():
     guias = {"8": {"INSS": 600.0, "SECONCI": 60.0}}
     pagamentos = {"8": {e: {"vencimento": date(2026, 11, 20), "forma": "", "codigo": ""} for e in ("INSS", "SECONCI")}}
     r = processar_encargos(salarios, guias, ENCARGOS, PARAMS, pagamentos, planejamentos)
-    inss = {(l["OBRA"], l["SERVICO"]): l for l in r["linhas"] if l["ITEMPROCESSO"] == "TR00013"}
+    inss = {(l["OBRA"], l["SERVICO"]): l for l in r["linhas"] if l["ITEMPROCESSO"] == "TR00004"}
     seconci = [l for l in r["linhas"] if l["ITEMPROCESSO"] == "IS01692"]
     # Obra comum: os dois salários da P054H caem na mesma linha do IP00641 (uma linha de rateio só).
     assert inss[("P054H", "CPL00162")]["INSUMO"] == "IP00641" and inss[("P054H", "CPL00162")]["VALOR"] == 342.86  # 600 x 4.000/7.000
@@ -119,7 +119,7 @@ def test_gerar_processos_recusa_encargo_vencido():
     """Gravação de encargos feita antes e enviada depois do vencimento: o Gerar Processos recusa."""
     from backend.app import db, processos
     from backend.tests.test_uau_instavel import _trocar
-    linha = {"NUMERO": 1, "_ok": True, "VENCIMENTO": "2020-01-10", "ITEMPROCESSO": "TR00013"}
+    linha = {"NUMERO": 1, "_ok": True, "VENCIMENTO": "2020-01-10", "ITEMPROCESSO": "TR00004"}
     for tipo, onde in (("encargos", "Guias de encargos"), ("salario", "topo da IMPORTAÇÃO")):  # todos os lançamentos
         registro = {"tipo": tipo, "linhas": [linha]}
         with _trocar(db, obter_historico=lambda _id: registro, processos_da_gravacao=lambda _id: {},
@@ -132,7 +132,7 @@ def test_gerar_processos_recusa_encargo_vencido():
 
 
 def test_codigo_vai_na_parcela_do_processo():
-    linha = {"EMPRESA": 8, "OBRA": "P054H", "CODIGOFORNECEDOR": 441, "VENCIMENTO": "2026-11-20", "ITEMPROCESSO": "TR00013",
+    linha = {"EMPRESA": 8, "OBRA": "P054H", "CODIGOFORNECEDOR": 441, "VENCIMENTO": "2026-11-20", "ITEMPROCESSO": "TR00004",
              "VALOR": 750.0, "ITEMPL": "01.07", "MESPL": "2026-12-01", "PRODUTO": 3, "CONTRATO": 1, "INSUMO": "IP00044",
              "SERVICO": "CPL1", "TIPOEMISSAO": None, "CODIGOBARRAS": BARRAS, "_pix": None}
     parcela = montar_processo(linha, {})["Parcelas"][0]

@@ -212,3 +212,22 @@ def test_beneficio_e_miraus():
         assert db.descricoes_cargos(db.MIRAUS_COD_EMPRESA) == ["Eletricista"]
         miraus = [c for c in db.valores_contabilidade()["cargos"] if c.get("fonte") == "miraus"]
         assert miraus and miraus[0]["obra_erp"] == db.MIRAUS["obra_erp"]
+
+
+def test_linhas_das_gravacoes_numa_consulta_e_em_memoria():
+    with banco_vazio():
+        db._linhas_em_memoria.clear()
+        base = {"tipo": "salario", "resumo": {}, "preenchimentos": {}}
+        id1 = db.gravar_historico({**base, "competencia": "2026-10-a", "assinatura": "a1", "linhas": [{"VALOR": 1}]})
+        id2 = db.gravar_historico({**base, "competencia": "2026-10-b", "assinatura": "b1", "linhas": [{"VALOR": 2}]})
+        metas = db.listar_historico("salario")
+        assert db.linhas_das_gravacoes(metas) == {id1: [{"VALOR": 1}], id2: [{"VALOR": 2}]}
+        consultas = []
+        original = db.transacao
+        db.transacao = lambda: (consultas.append(1), original())[1]
+        try:
+            assert db.linhas_das_gravacoes(metas)[id2] == [{"VALOR": 2}] and consultas == []  # da memória
+        finally:
+            db.transacao = original
+        db.atualizar_historico(id2, {**base, "assinatura": "b2", "linhas": [{"VALOR": 3}]}, [])
+        assert db.linhas_das_gravacoes(db.listar_historico("salario"))[id2] == [{"VALOR": 3}]  # mudou: lê de novo

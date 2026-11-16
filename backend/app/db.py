@@ -428,6 +428,26 @@ def obter_historico(id_registro: int, com_linhas: bool = True) -> Optional[Dict[
     return registro
 
 
+# Linhas das gravações guardadas em memória enquanto a gravação não muda (gravar de novo troca gravado_em e
+# assinatura). As telas de Guias e de encargos liam todas as gravações de salário, uma consulta por gravação, a cada
+# abertura; agora é uma consulta só, e só das que mudaram. Quem recebe as linhas não pode alterá-las.
+_linhas_em_memoria: Dict[int, Tuple[Tuple[Any, Any], List[Dict[str, Any]]]] = {}
+
+
+def linhas_das_gravacoes(metas: List[Dict[str, Any]]) -> Dict[int, List[Dict[str, Any]]]:
+    """{id: linhas} das gravações listadas (metas de listar_historico)."""
+    versao = {m["id"]: (str(m["gravado_em"]), m["assinatura"]) for m in metas}
+    faltam = [i for i, v in versao.items() if (_linhas_em_memoria.get(i) or (None,))[0] != v]
+    if faltam:
+        if len(_linhas_em_memoria) > 300:
+            _linhas_em_memoria.clear()
+        with transacao() as conn:
+            for r in conn.execute("SELECT id, gravado_em, assinatura, linhas FROM historico WHERE id IN ("
+                                  + ", ".join("?" for _ in faltam) + ")", tuple(faltam)):
+                _linhas_em_memoria[r["id"]] = ((str(r["gravado_em"]), r["assinatura"]), _ler_json(r["linhas"]) or [])
+    return {i: (_linhas_em_memoria.get(i) or (None, []))[1] for i in versao}
+
+
 def historico_do_lote(id_lote: str, tipo: str) -> Optional[Dict[str, Any]]:
     """Gravação feita a partir desta importação (lote), deste tipo."""
     with transacao() as conn:
@@ -892,9 +912,65 @@ def _parametro_fonte(fonte: str) -> str:
     return fonte if POSTGRES else f'%"fonte": "{fonte}"%'
 
 
+# Colaboradores excluídos da aba Preenchimentos › Colaboradores (quem saiu da empresa). Ficam numa configuração,
+# por linha da aba: chave "CPF|código da empresa na contabilidade" ("CPF|avulso" para quem está fora do Empregados),
+# {chave: {"cpf", "nome", "empresa", "excluido_em"}}. A chave inclui a empresa porque a mesma pessoa pode estar
+# demitida numa empresa e trabalhando em outra (ex.: Miraus): excluir a linha demitida não esconde a outra.
+# Nada mais é apagado (classificação, destino e cadastro fora do Empregados continuam gravados): "restaurar" devolve
+# a linha como estava e a IMPORTAÇÃO não muda.
+CHAVE_EXCLUIDOS = "colaboradores_excluidos"
+
+
+def chave_exclusao(cpf: str, cod_empresa: Any = None, avulso: bool = False) -> str:
+    if avulso:
+        return f"{cpf}|avulso"
+    return f"{cpf}|{'' if cod_empresa is None else cod_empresa}"
+
+
+def colaboradores_excluidos() -> Dict[str, Dict[str, Any]]:
+    return _config(CHAVE_EXCLUIDOS) or {}
+
+
+def excluir_colaboradores(linhas: List[Dict[str, Any]]) -> int:
+    """Tira da aba Colaboradores as linhas informadas ([{chave, cpf, nome, empresa}]). Devolve quantas foram
+    excluídas agora."""
+    excluidos = colaboradores_excluidos()
+    agora = _agora()
+    novos = 0
+    for linha in linhas:
+        chave = linha["chave"]
+        if chave not in excluidos:
+            novos += 1
+        anterior = excluidos.get(chave, {})
+        excluidos[chave] = {"cpf": linha["cpf"], "nome": linha.get("nome") or anterior.get("nome"),
+                            "empresa": linha.get("empresa") or anterior.get("empresa"), "excluido_em": agora}
+    _salvar_config(CHAVE_EXCLUIDOS, excluidos)
+    return novos
+
+
+def restaurar_colaborador(chave: str) -> bool:
+    excluidos = colaboradores_excluidos()
+    if excluidos.pop(chave, None) is None:
+        return False
+    _salvar_config(CHAVE_EXCLUIDOS, excluidos)
+    return True
+
+
+def _pagos_no_lote(origem: Dict[str, Any]) -> set:
+    """CPFs com pagamento no lote: Relatório de Líquidos ou, na Marka/Miraus, o próprio PDF (só traz quem recebe)."""
+    cpfs = {p.get("cpf") for p in (origem.get("liquidos") or {}).get("pagamentos") or []}
+    if origem.get("fonte") in ("marka", "miraus"):
+        cpfs |= {e.get("cpf") for e in origem.get("empregados") or []}
+    return cpfs
+
+
 def relacao_colaboradores() -> Dict[str, Any]:
     """Colaboradores do último arquivo de Empregados enviado, com empresa, obra e vínculo da UAU pelo DE/PARA
-    e a classificação (item/serviço) salva para cada CPF."""
+    e a classificação (item/serviço) salva para cada CPF.
+
+    As linhas excluídas (colaboradores_excluidos) não aparecem, a não ser que a pessoa volte a ter pagamento, no
+    envio de onde a linha vem, feito depois da exclusão, e não tenha outra linha à vista: aí a linha aparece de novo
+    com "voltou" = True, para não sumir uma pendência da IMPORTAÇÃO."""
     with transacao() as conn:
         # Nossa contabilidade (último Empregados) e, à parte, o último envio da Marka e o da Miraus.
         lote = conn.execute(f"SELECT id, criado_em, origem FROM lotes WHERE {_sem_fonte()} "
@@ -909,7 +985,7 @@ def relacao_colaboradores() -> Dict[str, Any]:
         cargos = {(r["empresa_erp"], r["cargo_chave"], r["obra_erp"]): r["insumo"]
                   for r in conn.execute("SELECT * FROM depara_cargos")}
     if not lote:
-        return {"lote": None, "colaboradores": []}
+        return {"lote": None, "colaboradores": [], "excluidos": []}
     classificacoes = carregar_classificacoes()
 
     destinos = carregar_destinos()
@@ -932,6 +1008,7 @@ def relacao_colaboradores() -> Dict[str, Any]:
         dados_origem = _ler_json(origem["origem"])
         fonte = dados_origem.get("fonte")
         marka = fonte == "marka"
+        pagos, desde = _pagos_no_lote(dados_origem), len(colaboradores)
         for e in dados_origem.get("empregados") or []:
             if fonte == "miraus":
                 # Contabilidade Miraus: empresa 43 / obra P021C fixas; vínculo pela função (aba Cargo).
@@ -952,6 +1029,9 @@ def relacao_colaboradores() -> Dict[str, Any]:
                 e.get("cpf"), e.get("nome"), empresas.get(e.get("cod_empresa")),
                 obras.get((e.get("cod_empresa"), normalizar(e.get("centro_custo")))), e.get("cargo"),
                 situacao_folha=e.get("situacao"), cod_empresa=e.get("cod_empresa"), centro_custo=e.get("centro_custo")))
+        for c in colaboradores[desde:]:
+            c["chave"] = chave_exclusao(c["cpf"], c.get("cod_empresa"))
+            c["_pago_em"] = origem["criado_em"] if c["cpf"] in pagos else ""
     # Fora do Empregados: os cadastrados à mão e quem está no Relatório de Líquidos do último lote sem estar no
     # Empregados. Empresa, obra e vínculo são definidos aqui, uma única vez.
     avulsos = carregar_avulsos()
@@ -968,11 +1048,28 @@ def relacao_colaboradores() -> Dict[str, Any]:
         colaboradores.append(colaborador(
             cpf, a.get("nome") or fora.get(cpf) or f"CPF {cpf}", empresa_erp, obra_erp, None,
             insumo=a.get("insumo") if obra_erp else None, situacao_folha="Fora do Empregados",
-            avulso=True, cadastrado=bool(a)))
+            avulso=True, cadastrado=bool(a), chave=chave_exclusao(cpf, avulso=True),
+            _pago_em=lote["criado_em"] if cpf in fora else ""))
     # Benefício admissional não entra aqui: o vínculo e o item são os de benefícios da obra (Preenchimentos ›
     # Benefícios), sem classificação por colaborador (decisão de 06/11/2026).
+    excluidos = colaboradores_excluidos()
+    if excluidos:
+        visiveis = [c for c in colaboradores if c["chave"] not in excluidos]
+        cpfs_visiveis = {c["cpf"] for c in visiveis}
+        for c in colaboradores:
+            excluido = excluidos.get(c["chave"])
+            # Voltou a receber (no envio de onde a linha vem, depois da exclusão) e não tem outra linha à vista.
+            if excluido and c["cpf"] not in cpfs_visiveis and c["_pago_em"] > excluido.get("excluido_em", ""):
+                visiveis.append({**c, "voltou": True})
+                cpfs_visiveis.add(c["cpf"])
+        colaboradores = visiveis
+    for c in colaboradores:
+        c.pop("_pago_em", None)
     colaboradores.sort(key=lambda f: normalizar(f["nome"]))
-    return {"lote": {"id": lote["id"], "criado_em": lote["criado_em"]}, "colaboradores": colaboradores}
+    lista_excluidos = sorted(({"chave": chave, **dados} for chave, dados in excluidos.items()),
+                             key=lambda e: normalizar(e.get("nome") or ""))
+    return {"lote": {"id": lote["id"], "criado_em": lote["criado_em"]}, "colaboradores": colaboradores,
+            "excluidos": lista_excluidos}
 
 
 def carregar_depara() -> Dict[str, Dict]:

@@ -105,7 +105,7 @@ const ORIGEM_ENCARGOS = [
   ["ITEMPL / SERVICO / PRODUTO / CONTRATO", "Planejamento", "Linha desse vínculo no planejamento da obra. DHOH, JDHO e DHO: a da mesma composição (serviço) da função do colaborador. Sem o vínculo ou a composição: linha incompleta e sinalizada."],
   ["CODIGOFORNECEDOR", "Encargo", "Fornecedor do encargo (INSS 441, FGTS 3, IRRF 154, Seguro de Vida 6871, SINTRACON 274, SECONCI 1000)."],
   ["NOMINALCHEQUE", "Encargo", "Nome do fornecedor do encargo."],
-  ["ITEMPROCESSO", "Encargo", "INSS TR00013, FGTS TR00004, IRRF TR00005, Seguro de Vida IS00178, SINTRACON TR00010, SECONCI IS01692."],
+  ["ITEMPROCESSO", "Encargo", "INSS TR00004, FGTS TR00013, IRRF TR00005, Seguro de Vida IS00178, SINTRACON TR00010, SECONCI IS01692."],
   ["VALOR", "Rateio", "Valor da guia × (salário do destino ÷ salário total da empresa). A soma fecha a guia no centavo."],
   ["VENCIMENTO", "Guias de encargos", "Vencimento de cada guia (empresa × encargo), no campo de data abaixo do valor da guia."],
   ["CODIGOBARRAS / Pix", "Guias de encargos", "Código de barras (coluna CODIGOBARRAS) ou Pix copia e cola da guia: vão na parcela do processo no UAU (CodigoDeBarras / PixCopiaCola)."],
@@ -207,10 +207,37 @@ async function tokenAtual() {
   return renovando;
 }
 
+// Barra fina no topo enquanto houver chamada em andamento: a tela nunca fica parada sem sinal de que está carregando.
+let chamadasEmAndamento = 0;
+function marcarCarregando(delta) {
+  chamadasEmAndamento = Math.max(0, chamadasEmAndamento + delta);
+  document.body.classList.toggle("is-carregando", chamadasEmAndamento > 0);
+}
+
+// Dados da UAU guardados e vencidos: o servidor respondeu com eles (sem a tela esperar a UAU) e pediu, no cabeçalho
+// X-Uau-Renovar, que a tela peça a atualização numa chamada à parte. Ninguém espera essa chamada.
+const renovacoesPedidas = new Map();
+function pedirRenovacaoUau(valor) {
+  const agora = Date.now();
+  if ((renovacoesPedidas.get(valor) || 0) > agora - 120_000) return;
+  renovacoesPedidas.set(valor, agora);
+  api(`/api/uau/renovar?chaves=${encodeURIComponent(valor)}`, { semIndicador: true }).catch(() => {});
+}
+
 async function api(caminho, opcoes = {}) {
+  const { semIndicador, ...opcoesFetch } = opcoes;
+  opcoes = opcoesFetch;
   const token = await tokenAtual();
   if (token) opcoes = { ...opcoes, headers: { ...(opcoes.headers || {}), Authorization: `Bearer ${token}` } };
-  const resposta = await fetch(caminho, opcoes);
+  if (!semIndicador) marcarCarregando(1);
+  let resposta;
+  try {
+    resposta = await fetch(caminho, opcoes);
+  } finally {
+    if (!semIndicador) marcarCarregando(-1);
+  }
+  const renovar = resposta.headers.get("X-Uau-Renovar");
+  if (renovar) pedirRenovacaoUau(renovar);
   if (resposta.status === 401 && auth.ativo) {
     guardarSessao(null);
     mostrarLogin("Sua sessão terminou. Entre de novo.");
@@ -229,6 +256,15 @@ async function api(caminho, opcoes = {}) {
 }
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
+
+// Altura real da barra superior (ela cresce quando as abas quebram linha): usada pelos cabeçalhos presos no topo.
+(() => {
+  const topo = document.querySelector(".topbar");
+  if (!topo) return;
+  const medir = () => document.documentElement.style.setProperty("--altura-topo", `${topo.offsetHeight}px`);
+  medir();
+  if (window.ResizeObserver) new ResizeObserver(medir).observe(topo);
+})();
 
 function loteSalvo() {
   try { return localStorage.getItem(LOTE_KEY); } catch (_) { return null; }
@@ -304,6 +340,7 @@ function inserirBarraUau(nome, sub) {
     botao.textContent = "Atualizando…";
     try {
       await api("/api/uau/atualizar", { method: "POST" });
+      esquecerUauNaTela();
       rascunhoAtual = null;
       await rotear();  // a tela é montada de novo, já com a UAU relida
       toast("Dados da UAU atualizados: a tela foi conferida de novo com o que está no ERP agora.");
@@ -578,7 +615,7 @@ async function montarGuias(caixa) {
       ${empresas.map((emp) => `
       <article class="card guia-empresa" data-empresa="${esc(emp.empresa)}">
         <div class="guia-empresa__nome" title="${esc(`${emp.empresa} – ${emp.nome || ""}`)}"><b>${esc(emp.empresa)}</b>${emp.nome ? ` – ${esc(emp.nome)}` : ""}</div>
-        <div class="guia-empresa__base">${emp.opcoes.length ? (() => {
+        <div class="guia-empresa__base"><span class="guia-empresa__rotulo">Base de rateio</span>${emp.opcoes.length ? (() => {
           const atual = emp.opcoes.find((o) => o.id === emp.base_id);
           return `<input type="text" class="input-base" autocomplete="off" data-base placeholder="Digite o mês (ex.: 10/2026)…"
             data-valor="${atual ? atual.id : ""}" data-original="${atual ? atual.id : ""}" value="${esc(atual ? rotuloBase(atual) : "")}"
@@ -588,6 +625,7 @@ async function montarGuias(caixa) {
           const pg = (emp.pagamentos || {})[e.id] || {};
           const rotulo = `${e.nome} da empresa ${emp.empresa}`;
           return `<div class="guia-campo">
+            <span class="guia-campo__rotulo" aria-hidden="true">${esc(e.nome)}</span>
             <input class="input-moeda" type="text" inputmode="decimal" placeholder="0,00" data-encargo="${esc(e.id)}"
               data-original="${Number(emp.guias[e.id] || 0)}" value="${esc(formatar(Number(emp.guias[e.id] || 0)))}"
               ${emp.opcoes.length ? "" : "disabled"} aria-label="${esc(rotulo)}" title="${esc(e.nome)}">
@@ -2132,19 +2170,40 @@ function ligarAutocompletar(campo, config, maximo = 50) {
   });
 }
 
+// Empresas e obras da UAU guardadas na tela por 10 minutos (e esquecidas em "Atualizar dados da UAU"): trocar de aba
+// não pede tudo de novo. As obras vêm numa chamada só (antes era uma por empresa).
+const listasUau = new Map();
+function listaUau(caminho) {
+  const guardada = listasUau.get(caminho);
+  if (guardada && Date.now() - guardada.em < 10 * 60_000) return guardada.pedido;
+  const pedido = api(caminho);
+  pedido.catch(() => listasUau.delete(caminho)); // falhou: tenta de novo na próxima vez
+  listasUau.set(caminho, { pedido, em: Date.now() });
+  return pedido;
+}
+function esquecerUauNaTela() {
+  listasUau.clear();
+  planejamentosObra.clear();
+}
+
 // Nomes da UAU (empresas ativas e obras de cada empresa), para mostrar a descrição ao lado dos códigos.
 async function nomesUau(empresas) {
   const nomesEmpresa = new Map();
   const obrasPorEmpresa = {};
   const falhas = [];
   await Promise.all([
-    api("/api/uau/consultas/empresas")
+    listaUau("/api/uau/consultas/empresas")
       .then((lista) => lista.forEach((e) => nomesEmpresa.set(Number(e.Codigo_emp), e.Desc_emp)))
       .catch((erro) => falhas.push(`empresas: ${erro.message}`)),
-    ...empresas.map((emp) => api(`/api/uau/consultas/obras?empresa=${encodeURIComponent(emp)}`)
-      // Só as obras cadastradas nesta empresa na UAU (a API pode devolver obras de outras empresas).
-      .then((lista) => { obrasPorEmpresa[emp] = lista.filter((o) => String(o.Empresa_obr).trim() === String(emp)); })
-      .catch((erro) => { obrasPorEmpresa[emp] = []; falhas.push(`obras da empresa ${emp}: ${erro.message}`); })),
+    !empresas.length ? null : listaUau("/api/uau/obras")
+      // Só as obras cadastradas em cada empresa na UAU (a API devolve as obras de todas as empresas).
+      .then((lista) => empresas.forEach((emp) => {
+        obrasPorEmpresa[emp] = lista.filter((o) => String(o.Empresa_obr).trim() === String(emp));
+      }))
+      .catch((erro) => {
+        empresas.forEach((emp) => { obrasPorEmpresa[emp] = []; });
+        falhas.push(`obras: ${erro.message}`);
+      }),
   ]);
   const nomeObra = (emp, obra) => (obrasPorEmpresa[emp] || []).find((o) => o.Cod_obr === obra)?.Descr_obr;
   return { nomesEmpresa, obrasPorEmpresa, nomeObra, falhas };
@@ -2163,7 +2222,7 @@ async function tabelaEmpresas(conteudo) {
   }
   let empresasUau;
   try {
-    empresasUau = await api("/api/uau/consultas/empresas");
+    empresasUau = await listaUau("/api/uau/consultas/empresas");
   } catch (erro) {
     conteudo.innerHTML = vazio(`Não foi possível ler as empresas ativas da UAU: ${erro.message}`);
     return;
@@ -2465,6 +2524,9 @@ async function tabelaColaboradores(conteudo, estado = {}) {
   }
   const empresasErp = [...new Set(pessoas.filter((p) => p.obra_erp || p.marka || (p.avulso && p.empresa_erp != null))
     .map((p) => p.empresa_erp))];
+  // O planejamento das obras (o mais demorado) é pedido já, junto com os nomes da UAU, e não depois da tabela.
+  const obras = [...new Set(pessoas.filter((p) => p.insumo).map((p) => `${p.empresa_erp}|${p.obra_erp}`))];
+  const precarga = precarregarPlanejamentos(obras.map((chave) => chave.split("|")));
   const { nomesEmpresa, nomeObra, obrasPorEmpresa } = await nomesUau(empresasErp);
   const manual = (p) => p.marka || p.avulso; // obra e vínculo escolhidos nesta aba
 
@@ -2504,36 +2566,64 @@ async function tabelaColaboradores(conteudo, estado = {}) {
     p.avulso && `<span class="selo selo--info" title="Não consta no arquivo de Empregados: empresa, obra e vínculo são definidos aqui, uma única vez">Fora do Empregados</span>`,
     p.avulso && p.cadastrado && `<button type="button" class="link link--remover" data-remover-avulso="${esc(p.cpf)}"
       title="Apaga empresa, obra e vínculo gravados para este CPF">remover</button>`,
+    p.voltou && `<span class="selo selo--aviso" title="Estava excluído desta lista e voltou a ter pagamento num envio feito depois da exclusão">Voltou a receber</span>`,
   ].filter(Boolean).join(" ");
+  // Situação na folha (ex.: Demitido, Afastado): ajuda a achar quem saiu da empresa para excluir da lista.
+  const situacaoFolha = (p) => {
+    const s = String(p.situacao_folha || "").trim();
+    return s && !/^(trabalhando|ativo|fora do empregados)$/i.test(s) ? ` · <span class="texto-situacao-folha">${esc(s)}</span>` : "";
+  };
+  const excluidos = dados.excluidos || [];
+  const listaExcluidos = !excluidos.length ? "" : `
+    <details class="excluidos" data-excluidos>
+      <summary>Colaboradores excluídos da lista (${inteiro.format(excluidos.length)})</summary>
+      <p class="muted">Não aparecem nesta aba. Se voltarem a ter pagamento num envio novo, reaparecem sozinhos, com o selo "Voltou a receber".</p>
+      <ul class="excluidos__lista">${excluidos.map((e) => `
+        <li><span><b>${esc(e.nome || "—")}</b> · ${esc(formatarCpf(e.cpf))}${e.empresa ? ` · ${esc(e.empresa)}` : ""}
+            <span class="muted">· excluído em ${esc(dataBr(e.excluido_em))}</span></span>
+          <button type="button" class="btn btn--ghost btn--sm" data-restaurar="${esc(e.chave)}"
+            title="Volta a mostrar este colaborador na lista">Restaurar</button></li>`).join("")}
+      </ul>
+    </details>`;
 
   conteudo.innerHTML = `
     <p class="muted" data-resumo>Arquivo de Empregados enviado em ${esc(dataBr(dados.lote.criado_em))} · ${inteiro.format(pessoas.length)} colaborador(es).</p>
     ${formAvulso}
     <div class="barra-filtro">
-      <input type="search" placeholder="Filtrar por nome, CPF, obra, vínculo…" data-filtro-colab aria-label="Filtrar colaboradores">
+      <input type="search" placeholder="Filtrar por nome, CPF, obra, vínculo, situação…" data-filtro-colab aria-label="Filtrar colaboradores">
       ${botaoPendentes()}
+      <button type="button" class="btn btn--secondary btn--sm btn--excluir" data-excluir-selecionados hidden
+        title="Tira da lista os colaboradores marcados (quem saiu da empresa)">Excluir selecionados</button>
     </div>
-    <div class="tabela-wrap"><table>
-      <thead><tr><th>Nome</th><th>CPF</th><th>Empresa UAU</th><th>Obra UAU</th><th>Vínculo de planejamento</th>
-        <th>Item</th><th>Código do serviço</th><th>Descrição do serviço</th><th>Situação</th><th></th></tr></thead>
+    <div class="tabela-wrap"><table class="tabela-colaboradores">
+      <thead><tr><th class="col-sel"><input type="checkbox" data-sel-todos aria-label="Marcar todos os colaboradores visíveis"></th>
+        <th class="col-nome">Nome · CPF</th><th class="col-local">Empresa / Obra UAU</th><th>Vínculo</th>
+        <th class="col-item">Item</th><th class="col-servico">Serviço</th><th>Situação</th><th></th></tr></thead>
       <tbody>${pessoas.map((p, i) => {
         const motivo = falta(p);
         return `
-        <tr data-i="${i}" data-pendente="1" data-busca="${esc(`${p.nome} ${p.cpf} ${formatarCpf(p.cpf)} ${p.empresa_erp ?? ""} ${nomesEmpresa.get(Number(p.empresa_erp)) ?? ""} ${p.obra_erp ?? ""} ${nomeObra(p.empresa_erp, p.obra_erp) ?? ""} ${p.insumo ?? ""} ${p.cargo ?? ""}`.toLowerCase())}">
-          <td><b>${esc(p.nome)}</b>${p.cargo ? `<br><span class="muted">${esc(p.cargo)}</span>` : ""}${selos(p) ? `<br>${selos(p)}` : ""}</td>
-          <td>${esc(formatarCpf(p.cpf))}</td>
-          <td>${celulaEmpresa(p, i)}</td>
-          <td>${celulaObra(p, i)}</td>
+        <tr data-i="${i}" data-pendente="${!motivo && p.classificacao ? "" : "1"}" data-busca="${esc(`${p.nome} ${p.cpf} ${formatarCpf(p.cpf)} ${p.empresa_erp ?? ""} ${nomesEmpresa.get(Number(p.empresa_erp)) ?? ""} ${p.obra_erp ?? ""} ${nomeObra(p.empresa_erp, p.obra_erp) ?? ""} ${p.insumo ?? ""} ${p.cargo ?? ""} ${p.situacao_folha ?? ""}`.toLowerCase())}">
+          <td class="col-sel"><input type="checkbox" data-sel="${i}" aria-label="Marcar ${esc(p.nome)}"></td>
+          <td class="col-nome"><b>${esc(p.nome)}</b>
+            <span class="col-nome__cpf">${esc(formatarCpf(p.cpf))}</span>
+            ${p.cargo || situacaoFolha(p) ? `<span class="muted col-nome__cargo">${esc(p.cargo ?? "")}${situacaoFolha(p)}</span>` : ""}
+            ${selos(p) ? `<span class="col-nome__selos">${selos(p)}</span>` : ""}</td>
+          <td class="col-local"><div>${celulaEmpresa(p, i)}</div><div class="col-local__obra">${celulaObra(p, i)}</div></td>
           <td>${celulaVinculo(p, i)}</td>
-          <td data-item>${motivo ? `<span class="muted">—</span>` : `<span class="muted">Carregando…</span>`}</td>
-          <td data-servico></td><td data-desc-servico></td>
-          <td data-situacao>${!motivo ? "" : manual(p)
+          <td class="col-item" data-item>${motivo ? `<span class="muted">—</span>` : p.classificacao ? `<span class="item-gravado">${esc(p.classificacao.item)}</span>`
+            : `<span class="muted">Carregando…</span>`}</td>
+          <td class="col-servico"><b data-servico>${!motivo && p.classificacao ? esc(p.classificacao.servico ?? "") : ""}</b>
+            <span class="muted" data-desc-servico>${!motivo && p.classificacao ? esc(p.classificacao.descricao_servico ?? "") : ""}</span></td>
+          <td data-situacao>${!motivo ? (p.classificacao ? `<span class="selo selo--ok">Classificado</span>` : "") : manual(p)
             ? `<span class="selo selo--aviso">${escolher[motivo]}</span>`
             : `<a class="link" href="#/preenchimentos/${rotas[motivo]}">definir na aba ${motivo}</a>`}</td>
-          <td class="direita" data-acao></td>
+          <td class="direita col-acoes"><span data-acao></span>
+            <button type="button" class="btn btn--ghost btn--sm btn--excluir" data-excluir="${i}"
+              title="Tira ${esc(p.nome)} da lista (quem saiu da empresa). Dá para restaurar depois.">Excluir</button></td>
         </tr>`;
       }).join("")}</tbody>
-    </table></div>`;
+    </table></div>
+    ${listaExcluidos}`;
 
   // Filtro por texto + "Somente pendentes" (as linhas ficam pendentes até o planejamento da obra carregar).
   const filtro = conteudo.querySelector("[data-filtro-colab]");
@@ -2547,6 +2637,52 @@ async function tabelaColaboradores(conteudo, estado = {}) {
   };
   filtro.addEventListener("input", aplicarFiltro);
   filtro.value = estado.filtro || "";
+
+  // Excluir da lista (quem saiu da empresa): uma pessoa pelo botão da linha ou várias pelas caixas de seleção.
+  const botaoExcluirSel = conteudo.querySelector("[data-excluir-selecionados]");
+  const marcados = () => [...conteudo.querySelectorAll("tbody [data-sel]:checked")].map((c) => pessoas[Number(c.dataset.sel)]);
+  const atualizarSelecao = () => {
+    const qtd = marcados().length;
+    botaoExcluirSel.hidden = !qtd;
+    botaoExcluirSel.textContent = `Excluir selecionados (${inteiro.format(qtd)})`;
+  };
+  const excluir = async (lista) => {
+    if (!lista.length) return;
+    const nomes = lista.slice(0, 8).map((p) => `• ${p.nome}`).join("\n") + (lista.length > 8 ? `\n… e mais ${lista.length - 8}` : "");
+    if (!window.confirm(`Excluir ${lista.length === 1 ? "este colaborador" : `estes ${lista.length} colaboradores`} da lista?\n\n${nomes}\n\n`
+      + "Eles deixam de aparecer nesta aba. Classificação e cadastro ficam guardados: dá para restaurar no fim da página, "
+      + "e quem voltar a ter pagamento reaparece sozinho.")) return;
+    try {
+      await api("/api/depara/colaboradores/excluir", { method: "POST", headers: JSON_HEADERS,
+        body: JSON.stringify(lista.map((p) => ({ chave: p.chave, nome: p.nome,
+          empresa: p.empresa_erp != null ? `${p.empresa_erp} – ${nomesEmpresa.get(Number(p.empresa_erp)) ?? ""}`.replace(/ – $/, "") : null }))) });
+      toast(lista.length === 1 ? `${lista[0].nome} excluído da lista.` : `${inteiro.format(lista.length)} colaboradores excluídos da lista.`);
+      await recarregarMantendo();
+    } catch (erro) { toast(erro.message, true); }
+  };
+  conteudo.querySelector("tbody").addEventListener("change", (evento) => {
+    if (evento.target.matches("[data-sel]")) atualizarSelecao();
+  });
+  conteudo.querySelector("[data-sel-todos]").addEventListener("change", (evento) => {
+    // Marca só as linhas visíveis (respeita o filtro e o "Somente pendentes").
+    conteudo.querySelectorAll("tbody tr").forEach((tr) => {
+      const caixa = tr.querySelector("[data-sel]");
+      if (caixa) caixa.checked = evento.target.checked && tr.offsetParent !== null;
+    });
+    atualizarSelecao();
+  });
+  botaoExcluirSel.addEventListener("click", () => excluir(marcados()));
+  conteudo.querySelectorAll("[data-excluir]").forEach((botao) => botao.addEventListener("click", () => {
+    excluir([pessoas[Number(botao.dataset.excluir)]]);
+  }));
+  conteudo.querySelectorAll("[data-restaurar]").forEach((botao) => botao.addEventListener("click", async () => {
+    try {
+      await api("/api/depara/colaboradores/restaurar", { method: "POST", headers: JSON_HEADERS,
+        body: JSON.stringify({ chave: botao.dataset.restaurar }) });
+      toast("Colaborador restaurado na lista.");
+      await recarregarMantendo();
+    } catch (erro) { toast(erro.message, true); }
+  }));
 
   // Marka e fora do Empregados: empresa, obra e vínculo são gravados assim que escolhidos; a tabela recarrega
   // para mostrar o passo seguinte (trocar a empresa limpa a obra; trocar a obra limpa o vínculo).
@@ -2644,8 +2780,7 @@ async function tabelaColaboradores(conteudo, estado = {}) {
 
   // Carrega o planejamento de cada obra (uma vez por obra) e monta a coluna Item.
   const automaticas = [];
-  const obras = [...new Set(pessoas.filter((p) => p.insumo).map((p) => `${p.empresa_erp}|${p.obra_erp}`))];
-  await precarregarPlanejamentos(obras.map((chave) => chave.split("|")));
+  await precarga;
   await Promise.all(obras.map(async (chaveObra) => {
     const [emp, obra] = chaveObra.split("|");
     const daObra = pessoas.map((p, i) => [p, i]).filter(([p]) => p.insumo && `${p.empresa_erp}|${p.obra_erp}` === chaveObra);
@@ -3055,7 +3190,7 @@ async function cartaoUsuarios(pagina) {
 
 // ---------------------------------------------------------------- papel na tela
 // A tela esconde o que o papel não permite (é só conforto: quem barra de verdade é o servidor).
-const VERBOS_DE_GRAVACAO = /^(\+|✕|gravar|salvar|excluir|enviar|gerar|reenviar|completar|limpar|remover|adicionar|importar|classificar|convidar|substituir|processar|desfazer|aplicar|usar|trocar|conferir no uau|selecionar arquivo|continuar envio|cancelar o restante|informar nº|não foi criado)/i;
+const VERBOS_DE_GRAVACAO = /^(\+|✕|gravar|salvar|excluir|enviar|gerar|reenviar|completar|limpar|remover|adicionar|importar|classificar|convidar|substituir|processar|desfazer|aplicar|usar|trocar|conferir no uau|selecionar arquivo|continuar envio|cancelar o restante|informar nº|não foi criado|restaurar)/i;
 
 function esconderAcoesDeGravacao(raiz) {
   if (document.body.dataset.papel !== "visualizador") return;

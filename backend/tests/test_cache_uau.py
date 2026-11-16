@@ -155,3 +155,94 @@ def test_cpf_sem_cadastro_e_consultado_de_novo():
         assert len(r["22222222222"]) == 1  # o novo aparece
         assert consultas == ["cpf_pes IN ('22222222222')"]  # o já encontrado não foi consultado de novo
     _limpar()
+
+
+def test_publicada_vencido_responde_na_hora_e_a_tela_pede_a_renovacao():
+    """Vercel: dentro de uma chamada da tela, o vencido (mais de 30 min) volta na hora e a chave sai no cabeçalho
+    X-Uau-Renovar; /api/uau/renovar lê de novo na UAU. A obra é pedida com as letras como estão na UAU."""
+    from backend.app import db
+    _limpar()
+    banco = {}
+    pedidos = []
+    versao = {"n": 1}
+
+    def chamar(rota, corpo):
+        pedidos.append((rota, dict(corpo)))
+        if rota.startswith("Planejamento/ConsultarServico"):
+            return [{"Prod_plt": 1, "Contrato_plt": 1}]
+        if rota.startswith("Planejamento/ConsultarSaldo"):
+            return [{"Insumo": f"IP{versao['n']:05d}", "Item": "1.1"}]
+        return [{"Codigo_emp": versao["n"]}]
+
+    ler = lambda chaves: {k: banco[k] for k in chaves if k in banco}  # noqa: E731
+    gravar = lambda valores: banco.update({k: (time.time(), v) for k, v in valores.items()})  # noqa: E731
+    with _trocar(uau, chamar=chamar, sem_segundo_plano=lambda: True), \
+            _trocar(db, cache_uau_ler=ler, cache_uau_gravar=gravar):
+        assert uau.planejamento_obra(8, "P0x1")["vinculos"][0]["codigo"] == "IP00001"
+        assert uau.consultar("empresas") == [{"Codigo_emp": 1}]
+        for chave in list(banco):  # tudo venceu
+            banco[chave] = (time.time() - uau.VALIDADE_CACHE_SEGUNDOS - 1, banco[chave][1])
+        uau._cache.clear()
+        versao["n"] = 2
+        marca = uau.abrir_renovacao()
+        antes = len(pedidos)
+        assert uau.planejamento_obra(8, "P0x1")["vinculos"][0]["codigo"] == "IP00001"  # o guardado, na hora
+        assert uau.consultar("empresas") == [{"Codigo_emp": 1}]
+        cabecalho = uau.fechar_renovacao(marca)
+        assert len(pedidos) == antes and cabecalho  # a UAU não foi chamada
+        assert uau.renovar(cabecalho) == 2
+        assert ("Planejamento/ConsultarServicoPlanejamentoPorObra", {"Empresa": 8, "Obra": "P0x1"}) in pedidos[antes:]
+        assert uau.planejamento_obra(8, "P0x1")["vinculos"][0]["codigo"] == "IP00002"
+        assert uau.consultar("empresas") == [{"Codigo_emp": 2}]
+        # Fora de uma chamada da tela (sem lista aberta) continua como antes: vencido é lido na hora.
+        assert uau.fechar_renovacao(uau.abrir_renovacao()) is None
+    _limpar()
+
+
+def test_renovar_recusa_chaves_que_o_sistema_nao_gera():
+    import base64
+    import json
+    import pytest
+    _limpar()
+    chamadas = []
+    with _trocar(uau, chamar=lambda rota, corpo: chamadas.append(rota) or []):
+        lixo = base64.urlsafe_b64encode(json.dumps([["planejamento_obra", "x|P1"], ["Pessoas/Gravar", "{}"],
+                                                    ["colaboradores", "{\"a\": 1}"], "texto"]).encode()).decode()
+        assert uau.renovar(lixo) == 0 and chamadas == []
+        with pytest.raises(uau.ConsultaInvalida):
+            uau.renovar("@@@")
+    _limpar()
+
+
+def test_rotas_cabecalho_de_renovacao_e_compressao():
+    """Pela API: a resposta com dado vencido traz X-Uau-Renovar, /api/uau/renovar atualiza e respostas grandes vão
+    comprimidas (gzip)."""
+    from fastapi.testclient import TestClient
+    from backend.app import db
+    from backend.app.main import app
+    _limpar()
+    banco = {}
+    versao = {"n": 1}
+
+    def chamar(rota, corpo):
+        return [{"Codigo_emp": versao["n"], "Desc_emp": "EMPRESA " * 200}]
+
+    ler = lambda chaves: {k: banco[k] for k in chaves if k in banco}  # noqa: E731
+    gravar = lambda valores: banco.update({k: (time.time(), v) for k, v in valores.items()})  # noqa: E731
+    with _trocar(uau, chamar=chamar, sem_segundo_plano=lambda: True), \
+            _trocar(db, cache_uau_ler=ler, cache_uau_gravar=gravar, obter_config=lambda chave: None):
+        cliente = TestClient(app)
+        r = cliente.get("/api/uau/consultas/empresas", headers={"Accept-Encoding": "gzip"})
+        assert r.status_code == 200 and r.headers.get("content-encoding") == "gzip"
+        assert uau.CABECALHO_RENOVAR not in r.headers  # novo: nada a renovar
+        for chave in list(banco):
+            banco[chave] = (time.time() - uau.VALIDADE_CACHE_SEGUNDOS - 1, banco[chave][1])
+        uau._cache.clear()
+        versao["n"] = 2
+        r = cliente.get("/api/uau/consultas/empresas")
+        assert r.json()[0]["Codigo_emp"] == 1 and r.headers.get(uau.CABECALHO_RENOVAR)
+        renovar = cliente.get("/api/uau/renovar", params={"chaves": r.headers[uau.CABECALHO_RENOVAR]})
+        assert renovar.json() == {"renovadas": 1}
+        assert cliente.get("/api/uau/consultas/empresas").json()[0]["Codigo_emp"] == 2
+        assert cliente.get("/api/uau/obras").status_code == 200
+    _limpar()

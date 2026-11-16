@@ -280,7 +280,7 @@ def test_varios_relatorios_de_liquidos_sao_juntados():
 
 
 ENCARGOS_TESTE = [{"id": "INSS", "nome": "INSS", "fornecedor": "MINISTERIO DA PREVIDENCIA SOCIAL",
-                   "codigo_fornecedor": 441, "codigo": "TR00013"}]
+                   "codigo_fornecedor": 441, "codigo": "TR00004"}]
 
 
 def _salario(empresa, obra, item, valor):
@@ -303,7 +303,7 @@ def test_encargo_rateado_pelos_salarios_da_empresa():
     assert r["resumo"]["pode_gerar"], r["pendencias"]
     assert [(l["ITEMPL"], l["VALOR"]) for l in r["linhas"]] == [("01.07", 400.0), ("01.15", 400.0)]
     linha = r["linhas"][0]
-    assert (linha["EMPRESA"], linha["CODIGOFORNECEDOR"], linha["ITEMPROCESSO"], linha["NUMERO"]) == (1, 441, "TR00013", 1)
+    assert (linha["EMPRESA"], linha["CODIGOFORNECEDOR"], linha["ITEMPROCESSO"], linha["NUMERO"]) == (1, 441, "TR00004", 1)
     assert linha["NOMINALCHEQUE"] == "MINISTERIO DA PREVIDENCIA SOCIAL"
     assert linha["COMENTARIOPUBLICO"] == "INSS - FOPAG 09/2026 - Obra DHO"
     assert r["resumo"]["valor_importado"] == r["resumo"]["total_guias"] == 800.0

@@ -681,11 +681,10 @@ def _situacao_encargos(competencia: str, linhas: List[Dict[str, Any]]) -> Dict[s
     gravações do mês que já têm alguma destas guias (aviso de pagamento em dobro)."""
     guias, mes = _guias_das_linhas(linhas), str(competencia)[:7]
     gravado, repetidas = None, []
-    for h in db.listar_historico("encargos"):
-        if str(h["competencia"])[:7] != mes:
-            continue
-        registro = db.obter_historico(h["id"]) or {}
-        delas = _guias_das_linhas(registro.get("linhas") or [])
+    do_mes = [h for h in db.listar_historico("encargos") if str(h["competencia"])[:7] == mes]
+    linhas_do_mes = db.linhas_das_gravacoes(do_mes)
+    for h in do_mes:
+        delas = _guias_das_linhas(linhas_do_mes[h["id"]])
         if delas == guias and gravado is None:
             gravado = {"id": h["id"], "gravado_em": h["gravado_em"], "igual": h["assinatura"] == _assinatura(linhas)}
         elif delas & guias:
@@ -722,7 +721,9 @@ def gravar_encargos() -> Dict[str, Any]:
 def guias_para_preenchimento() -> Dict[str, Any]:
     """Um quadro por empresa: as gravações de salário que têm salários dela (opções de base de rateio),
     a base escolhida e as guias já preenchidas."""
-    gravacoes = [db.obter_historico(h["id"]) for h in db.listar_historico("salario")]
+    metas = db.listar_historico("salario")
+    linhas = db.linhas_das_gravacoes(metas)  # uma consulta só (antes, uma por gravação)
+    gravacoes = [{**h, "linhas": linhas[h["id"]]} for h in metas]
     opcoes: Dict[int, List[Dict[str, Any]]] = {}
     for g in gravacoes:
         for empresa, e in _salarios_por_empresa(g).items():

@@ -180,6 +180,25 @@ A aba **Informações ERP** lê dados direto da UAU pela API. Somente consulta: 
 - **Estrutura de Planejamento:** retirada do sistema por enquanto (consultar todas as obras deixava o sistema pesado). Referência para quando voltar: `Planejamento/ConsultarSaldoSIPlanejada` exige Empresa, Obra, Produto e Contrato; produto e contrato de cada obra podem ser lidos em `Planejamento/ConsultarServicoPlanejamentoPorObra` (campos `Prod_plt` e `Contrato_plt`).
 - **Testes offline:** `python -m backend.tests.test_uau`.
 
+## Leitura do PDF da Miraus e obra alterada manualmente (17/11/2026)
+
+**PDF da Miraus ("Nenhum colaborador encontrado no PDF"):**
+- **Causa:** a biblioteca pypdf 7, instalada na publicação de 16/11, junta as palavras do PDF ("BRAZ3 13/01/2025Analista").
+- **Correção:** a leitura agora aceita o texto com ou sem espaços, e o `requirements.txt` fixa `pypdf<7` (o mesmo vale para o PDF da Marka).
+- **Conferido** com o PDF modelo: 14 colaboradores, R$ 33.662,32.
+- **Como continua funcionando:** a Miraus segue fora da nossa contabilidade. O PDF faz o papel do Empregados + Líquidos, e a empresa 43 / obra P021C são fixas.
+
+**Obra alterada manualmente (Preenchimentos › Colaboradores):**
+- **Trocar:** o botão **alterar**, ao lado da obra, troca a obra do colaborador por outra obra ativa da mesma empresa na UAU, no lugar da obra que vem da contabilidade. Vale para a nossa contabilidade e para a Miraus; a Marka e quem está fora do Empregados já escolhem a obra na aba.
+- **Vínculo:** é o do DE/PARA de Cargo da nova obra ou o escolhido na própria linha. Sem nenhum dos dois, fica a pendência VINCULO_COLABORADOR.
+- **Sinalização:**
+  - na pessoa, o selo **"Obra alterada manualmente"**, com a obra da contabilidade e a data;
+  - na célula da obra, "Contabilidade: …" e o botão **voltar à da contabilidade**;
+  - na IMPORTAÇÃO, o aviso **OBRA_MANUAL**, que não trava.
+- **Onde fica gravado:** por linha (CPF + empresa da contabilidade), na configuração `colaboradores_obra_manual`, sem tabela nova.
+- **Rotas:** `POST /api/depara/colaboradores/obra-manual` e `.../obra-manual/remover`. A obra e o vínculo são conferidos na UAU.
+- **Correção junto:** a aba Colaboradores podia receber, de uma montagem anterior ainda carregando o planejamento, item e situação de outra pessoa. Agora a montagem antiga para quando há uma nova.
+
 ## Insumo do INSS e do FGTS (16/11/2026)
 
 - Os códigos estavam invertidos. Agora são **INSS = TR00004** e **FGTS = TR00013** (`config.ENCARGOS`).

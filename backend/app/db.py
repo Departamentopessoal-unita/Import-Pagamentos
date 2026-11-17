@@ -927,6 +927,36 @@ def chave_exclusao(cpf: str, cod_empresa: Any = None, avulso: bool = False) -> s
     return f"{cpf}|{'' if cod_empresa is None else cod_empresa}"
 
 
+# Obra alterada manualmente na aba Colaboradores (no lugar da obra que vem da contabilidade pelo DE/PARA). Por linha
+# da aba (mesma chave da exclusão: "CPF|código da empresa na contabilidade"), numa configuração:
+# {chave: {"cpf", "empresa_erp", "obra_erp", "insumo", "obra_contabilidade", "alterado_em"}}. O vínculo (insumo) é
+# o escolhido na aba ou, sem ele, o do DE/PARA de Cargo da nova obra. Vale para a IMPORTAÇÃO (aviso OBRA_MANUAL).
+CHAVE_OBRAS_MANUAIS = "colaboradores_obra_manual"
+
+
+def obras_manuais() -> Dict[str, Dict[str, Any]]:
+    return _config(CHAVE_OBRAS_MANUAIS) or {}
+
+
+def salvar_obra_manual(chave: str, cpf: str, empresa_erp: int, obra_erp: str, insumo: Optional[str],
+                       obra_contabilidade: Optional[str]) -> None:
+    manuais = obras_manuais()
+    anterior = manuais.get(chave) or {}
+    manuais[chave] = {"cpf": cpf, "empresa_erp": empresa_erp, "obra_erp": obra_erp, "insumo": insumo or None,
+                      # a obra da contabilidade é a de antes da primeira troca (trocar de novo não a perde)
+                      "obra_contabilidade": anterior.get("obra_contabilidade", obra_contabilidade),
+                      "alterado_em": _agora()}
+    _salvar_config(CHAVE_OBRAS_MANUAIS, manuais)
+
+
+def remover_obra_manual(chave: str) -> bool:
+    manuais = obras_manuais()
+    if manuais.pop(chave, None) is None:
+        return False
+    _salvar_config(CHAVE_OBRAS_MANUAIS, manuais)
+    return True
+
+
 def colaboradores_excluidos() -> Dict[str, Dict[str, Any]]:
     return _config(CHAVE_EXCLUIDOS) or {}
 
@@ -989,8 +1019,15 @@ def relacao_colaboradores() -> Dict[str, Any]:
     classificacoes = carregar_classificacoes()
 
     destinos = carregar_destinos()
+    manuais = obras_manuais()
 
     def colaborador(cpf, nome, empresa_erp, obra_erp, cargo, insumo=..., **extra):
+        # Obra alterada manualmente (nossa contabilidade e Miraus): vale no lugar da obra do DE/PARA.
+        manual = manuais.get(chave_exclusao(cpf, extra.get("cod_empresa"))) if not extra.get("marka") else None
+        if manual and insumo is ...:
+            extra.update(obra_manual=True, obra_contabilidade=obra_erp, alterado_em=manual.get("alterado_em"))
+            empresa_erp, obra_erp = manual["empresa_erp"], manual["obra_erp"]
+            insumo = manual.get("insumo") or cargos.get((empresa_erp, normalizar(cargo), obra_erp))
         if insumo is ...:  # pelo DE/PARA de cargo; na Marka vem do próprio colaborador
             insumo = cargos.get((empresa_erp, normalizar(cargo), obra_erp)) if empresa_erp is not None and obra_erp else None
         classificacao = classificacoes.get(cpf)
@@ -1086,7 +1123,7 @@ def carregar_depara() -> Dict[str, Dict]:
         for r in conn.execute("SELECT * FROM depara_cargos"):
             cargos[(r["empresa_erp"], r["cargo_chave"], r["obra_erp"])] = {"insumo": r["insumo"], "item": r["item"]}
     return {"empresas": empresas, "obras": obras, "cargos": cargos, "colaboradores": carregar_destinos(),
-            "avulsos": carregar_avulsos()}
+            "avulsos": carregar_avulsos(), "obras_manuais": obras_manuais()}
 
 
 # ---------------------------------------------------------------------------

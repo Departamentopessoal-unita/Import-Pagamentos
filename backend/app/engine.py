@@ -240,6 +240,9 @@ def processar(origem: Dict[str, Any], cadastros: Dict[str, Any], depara: Dict[st
         emp = empregados.get(cpf)
         empresa_erp = obra_erp = insumo = None
         avulso = (depara.get("avulsos") or {}).get(cpf) if emp is None else None
+        # Obra alterada manualmente na aba Colaboradores (nossa contabilidade e Miraus; a Marka já escolhe lá).
+        manual = ((depara.get("obras_manuais") or {}).get(f"{cpf}|{emp.get('cod_empresa')}")
+                  if emp is not None and (emp.get("cod_empresa") or 0) < MARKA_BASE_EMPRESA else None)
         if avulso:
             # Fora do Empregados: empresa, obra e vínculo definidos uma única vez na aba Colaboradores.
             empresa_erp = avulso.get("empresa_erp")
@@ -255,6 +258,19 @@ def processar(origem: Dict[str, Any], cadastros: Dict[str, Any], depara: Dict[st
                                          "Colaborador sem cadastro no sistema (não veio em nenhum arquivo de Empregados). "
                                          "Envie o Empregados atualizado ou defina empresa, obra e vínculo em "
                                          "Preenchimentos › Colaboradores (uma única vez).", cpf, nome))
+        elif manual:
+            empresa_erp, obra_erp = manual["empresa_erp"], manual["obra_erp"]
+            destino_cargo = depara["cargos"].get((empresa_erp, normalizar(emp["cargo"]), obra_erp))
+            insumo = manual.get("insumo") or (destino_cargo or {}).get("insumo")
+            pendencias.append(_pendencia(
+                AVISO, "OBRA_MANUAL",
+                f"Obra alterada manualmente para {obra_erp} na aba Colaboradores (contabilidade: "
+                f"{manual.get('obra_contabilidade') or 'sem obra'}).", cpf, nome))
+            if not insumo:
+                pendencias.append(_pendencia(
+                    ERRO, "VINCULO_COLABORADOR",
+                    f"Obra alterada manualmente para {obra_erp} sem vínculo de planejamento: escolha o vínculo em "
+                    "Preenchimentos › Colaboradores.", cpf, nome))
         elif emp.get("cod_empresa") == MIRAUS_COD_EMPRESA:
             # Contabilidade Miraus: empresa e obra UAU fixas; vínculo pela função (Preenchimentos › Cargo).
             empresa_erp, obra_erp = MIRAUS["empresa_erp"], MIRAUS["obra_erp"]

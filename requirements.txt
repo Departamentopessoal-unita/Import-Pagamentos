@@ -2,7 +2,8 @@ fastapi>=0.110
 uvicorn>=0.27
 openpyxl>=3.1
 python-multipart>=0.0.9
-pypdf>=4.0
+# pypdf 7 mudou a extração de texto (junta palavras) e quebrou a leitura dos PDFs da Miraus/Marka.
+pypdf>=4.0,<7
 xlrd>=2.0
 # Banco na versão publicada (Supabase/Postgres). O sistema local (SQLite) funciona sem eles.
 psycopg[binary]>=3.2

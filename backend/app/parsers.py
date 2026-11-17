@@ -433,7 +433,8 @@ def extrato_marka_do_texto(texto: str, layout: str) -> Dict[str, Any]:
 # Uma linha por colaborador (a página é girada; o pypdf às vezes põe espaços no meio de palavras e números):
 #   NOME DO COLABORADOR 14 19/03/2025 Encarregado de Obras II 3.453,96  000.000.000-00
 # O PDF não traz competência nem cálculo: vêm do mês de referência e do tipo escolhidos na IMPORTAÇÃO.
-_RE_MIRAUS_PESSOA = re.compile(r"^(?P<nome>\D+?)\s+(?P<codigo>\d+)\s+(?P<adm>\d{2}/\d{2}/\d{4})\s+(?P<resto>.+)$")
+# A pypdf 7 junta as palavras ("BRAZ3 13/01/2025Analista"): os espaços entre nome, código, data e função são opcionais.
+_RE_MIRAUS_PESSOA = re.compile(r"^(?P<nome>\D+?)\s*(?P<codigo>\d+)\s*(?P<adm>\d{2}/\d{2}/\d{4})\s*(?P<resto>.+)$")
 _RE_MIRAUS_FIM = re.compile(rf"(?P<valor>{_VALOR})(?:\d{{2}}/\d{{2}}/\d{{4}})?(?P<cpf>\d{{3}}\.\d{{3}}\.\d{{3}}-\d{{2}})$")
 # Código reservado (fora da faixa da nossa contabilidade e da Marka): empresa 43 / obra P021C fixas no motor.
 MIRAUS_COD_EMPRESA = 80043

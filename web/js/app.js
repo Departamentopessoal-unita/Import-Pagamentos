@@ -38,7 +38,8 @@ const ROTULOS_PENDENCIA = {
   OBRA_UAU_INVALIDA: "Obra da planilha fora das obras ativas no UAU",
   FUNCAO_VAZIA: "Linha da planilha sem função",
   OBRA_COLABORADOR: "Colaborador da Marka sem obra",
-  VINCULO_COLABORADOR: "Colaborador da Marka sem vínculo de planejamento",
+  VINCULO_COLABORADOR: "Colaborador sem vínculo de planejamento (Marka ou obra alterada manualmente)",
+  OBRA_MANUAL: "Obra alterada manualmente na aba Colaboradores",
   AVULSO_INCOMPLETO: "Colaborador fora do Empregados sem empresa, obra ou vínculo",
   BANCO_CONTA_EMPRESA: "Empresa sem banco e conta (Parâmetros)",
   BENEFICIO_DESTINO: "Empresa/obra da planilha de benefícios sem destino no UAU",
@@ -51,7 +52,7 @@ const ROTA_DE_PARA = {
   DEPARA_EMPRESA: "#/preenchimentos/empresas", DEPARA_OBRA: "#/preenchimentos/obras", DEPARA_CARGO: "#/preenchimentos/cargos",
   ITEM_NAO_DEFINIDO: "#/preenchimentos/colaboradores", OBRA_COLABORADOR: "#/preenchimentos/colaboradores",
   VINCULO_COLABORADOR: "#/preenchimentos/colaboradores", SEM_CONTABIL: "#/preenchimentos/colaboradores",
-  AVULSO_INCOMPLETO: "#/preenchimentos/colaboradores",
+  AVULSO_INCOMPLETO: "#/preenchimentos/colaboradores", OBRA_MANUAL: "#/preenchimentos/colaboradores",
 };
 
 // De onde vem cada coluna da IMPORTAÇÃO (legenda da tela). Colunas fora da lista ficam vazias no modelo.
@@ -1034,7 +1035,8 @@ const AJUSTES_PENDENCIA = {
   OBRA_UAU_INVALIDA: ["Inserção de Arquivos", "Corrija na planilha a empresa/obra (códigos do UAU, obra ativa) e envie de novo.", "#/arquivos"],
   FUNCAO_VAZIA: ["Inserção de Arquivos", "Preencha a função na planilha de benefícios e envie de novo.", "#/arquivos"],
   OBRA_COLABORADOR: ["Preenchimentos › Colaboradores", "Escolha a obra de cada colaborador da Contabilidade Marka.", "#/preenchimentos/colaboradores"],
-  VINCULO_COLABORADOR: ["Preenchimentos › Colaboradores", "Escolha o vínculo de planejamento de cada colaborador da Contabilidade Marka.", "#/preenchimentos/colaboradores"],
+  OBRA_MANUAL: ["Preenchimentos › Colaboradores", "Só confira: a obra foi trocada manualmente. Para voltar à da contabilidade, use voltar à da contabilidade na linha do colaborador.", "#/preenchimentos/colaboradores"],
+  VINCULO_COLABORADOR: ["Preenchimentos › Colaboradores", "Escolha o vínculo de planejamento de cada colaborador da Contabilidade Marka ou com obra alterada manualmente.", "#/preenchimentos/colaboradores"],
 };
 
 async function viewValidacoes(sub) {
@@ -2498,7 +2500,13 @@ function formatarCpf(cpf) {
 // Fora do Empregados (avulso = true): quem está no Relatório de Líquidos sem estar no Empregados, ou foi
 // cadastrado pelo CPF: empresa, obra e vínculo são escolhidos aqui uma única vez e valem nas próximas importações.
 async function tabelaColaboradores(conteudo, estado = {}) {
+  // A tabela é montada de novo depois de cada gravação: uma montagem antiga que ainda espera o planejamento da UAU
+  // não pode escrever nas linhas da nova (nem gravar classificação antiga).
+  const montagem = (conteudo.__montagem || 0) + 1;
+  conteudo.__montagem = montagem;
+  const valeAinda = () => conteudo.__montagem === montagem && conteudo.isConnected;
   const dados = await api("/api/depara/colaboradores");
+  if (!valeAinda()) return;
   const pessoas = dados.colaboradores;
   const formAvulso = `
     <form class="barra-avulso" data-form-avulso>
@@ -2528,7 +2536,10 @@ async function tabelaColaboradores(conteudo, estado = {}) {
   const obras = [...new Set(pessoas.filter((p) => p.insumo).map((p) => `${p.empresa_erp}|${p.obra_erp}`))];
   const precarga = precarregarPlanejamentos(obras.map((chave) => chave.split("|")));
   const { nomesEmpresa, nomeObra, obrasPorEmpresa } = await nomesUau(empresasErp);
-  const manual = (p) => p.marka || p.avulso; // obra e vínculo escolhidos nesta aba
+  if (!valeAinda()) return;
+  const manual = (p) => p.marka || p.avulso || p.obra_manual; // obra e vínculo escolhidos nesta aba
+  // Troca manual da obra (nossa contabilidade e Miraus): no lugar da obra que vem da contabilidade pelo DE/PARA.
+  const podeAlterarObra = (p) => !p.marka && !p.avulso && p.empresa_erp != null;
 
   // Opções de item de uma pessoa: linhas do planejamento do vínculo na obra, sem repetir item + serviço.
   const opcoesDe = (plano, insumo) => {
@@ -2552,10 +2563,15 @@ async function tabelaColaboradores(conteudo, estado = {}) {
   const celulaEmpresa = (p, i) => (!p.avulso ? codigoENome(p.empresa_erp, nomesEmpresa.get(Number(p.empresa_erp)))
     : `${campoManual("empresa", i, p, p.empresa_erp, "Empresa…", "Empresa")}${p.empresa_erp != null
       ? `<br><span class="muted">${esc(nomesEmpresa.get(Number(p.empresa_erp)) ?? "")}</span>` : ""}`);
-  const celulaObra = (p, i) => (!manual(p) ? codigoENome(p.obra_erp, nomeObra(p.empresa_erp, p.obra_erp))
+  const celulaObra = (p, i) => (!manual(p) ? `${codigoENome(p.obra_erp, nomeObra(p.empresa_erp, p.obra_erp))}${podeAlterarObra(p)
+      ? ` <button type="button" class="link link--acao" data-alterar-obra="${i}"
+          title="Trocar a obra deste colaborador manualmente (no lugar da obra da contabilidade)">alterar</button>` : ""}`
     : p.empresa_erp == null ? `<span class="muted">escolha a empresa</span>`
       : `${campoManual("obra", i, p, p.obra_erp, "Obra…", "Obra")}${p.obra_erp
-        ? `<br><span class="muted">${esc(nomeObra(p.empresa_erp, p.obra_erp) ?? "")}</span>` : ""}`);
+        ? `<br><span class="muted">${esc(nomeObra(p.empresa_erp, p.obra_erp) ?? "")}</span>` : ""}${p.obra_manual
+        ? `<span class="obra-contabilidade">Contabilidade: ${p.obra_contabilidade ? `<b>${esc(p.obra_contabilidade)}</b>` : "sem obra"}
+            <button type="button" class="link link--acao" data-obra-contabilidade="${i}"
+              title="Desfaz a troca manual: volta à obra que vem da contabilidade">voltar à da contabilidade</button></span>` : ""}`);
   const celulaVinculo = (p, i) => (!manual(p) ? esc(p.insumo ?? "—")
     : p.obra_erp ? campoManual("vinculo", i, p, p.insumo, "Vínculo…", "Vínculo de planejamento")
       : `<span class="muted">escolha a obra</span>`);
@@ -2567,6 +2583,7 @@ async function tabelaColaboradores(conteudo, estado = {}) {
     p.avulso && p.cadastrado && `<button type="button" class="link link--remover" data-remover-avulso="${esc(p.cpf)}"
       title="Apaga empresa, obra e vínculo gravados para este CPF">remover</button>`,
     p.voltou && `<span class="selo selo--aviso" title="Estava excluído desta lista e voltou a ter pagamento num envio feito depois da exclusão">Voltou a receber</span>`,
+    p.obra_manual && `<span class="selo selo--manual" title="${esc(`Obra trocada nesta aba: ${p.obra_erp} (contabilidade: ${p.obra_contabilidade || "sem obra"})${p.alterado_em ? ` · em ${dataBr(p.alterado_em)}` : ""}`)}">Obra alterada manualmente</span>`,
   ].filter(Boolean).join(" ");
   // Situação na folha (ex.: Demitido, Afastado): ajuda a achar quem saiu da empresa para excluir da lista.
   const situacaoFolha = (p) => {
@@ -2699,6 +2716,17 @@ async function tabelaColaboradores(conteudo, estado = {}) {
       return;
     }
     try {
+      if (!p.marka && !p.avulso) {
+        // Troca manual da obra: vínculo escolhido aqui ou, sem ele, o do DE/PARA de Cargo da nova obra.
+        const r = await api("/api/depara/colaboradores/obra-manual", { method: "POST", headers: JSON_HEADERS,
+          body: JSON.stringify({ chave: p.chave, empresa_erp: Number(p.empresa_erp), obra_erp: corpo.obra_erp,
+            insumo: corpo.insumo ?? null, obra_contabilidade: p.obra_manual ? p.obra_contabilidade : p.obra_erp }) });
+        toast(corpo.insumo ? `Vínculo ${corpo.insumo} gravado para ${p.nome}.`
+          : `Obra ${r.obra_erp} gravada para ${p.nome} (alteração manual).${r.insumo
+            ? ` Vínculo ${r.insumo} pelo DE/PARA de Cargo.` : " Agora escolha o vínculo."}`);
+        await recarregarMantendo();
+        return;
+      }
       await api(p.avulso ? "/api/depara/colaboradores/avulso" : "/api/depara/colaboradores/destino",
         { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ cpf: p.cpf, ...corpo }) });
       toast(corpo.insumo ? `Vínculo ${corpo.insumo} gravado para ${p.nome}.`
@@ -2720,14 +2748,33 @@ async function tabelaColaboradores(conteudo, estado = {}) {
       aoEscolher: (e) => { if (e.codigo !== p.empresa_erp) salvarDestino(p, { empresa_erp: e.codigo }, campo, p.empresa_erp); },
     });
   });
-  conteudo.querySelectorAll("[data-obra-manual]").forEach((campo) => {
-    const p = pessoas[Number(campo.dataset.obraManual)];
-    ligarAutocompletar(campo, {
-      carregar: () => obrasPorEmpresa[p.empresa_erp] || [], valor: (o) => o.Cod_obr,
-      rotulo: (o) => `${o.Cod_obr} — ${o.Descr_obr}`, nome: "obra(s)", vazio: `Nenhuma obra da empresa ${p.empresa_erp}`,
-      aoEscolher: (o) => { if (o.Cod_obr !== p.obra_erp) salvarDestino(p, comEmpresa(p, { obra_erp: o.Cod_obr }), campo, p.obra_erp); },
-    });
+  const ligarCampoObra = (campo, p) => ligarAutocompletar(campo, {
+    carregar: () => obrasPorEmpresa[p.empresa_erp] || [], valor: (o) => o.Cod_obr,
+    rotulo: (o) => `${o.Cod_obr} — ${o.Descr_obr}`, nome: "obra(s)", vazio: `Nenhuma obra da empresa ${p.empresa_erp}`,
+    aoEscolher: (o) => { if (o.Cod_obr !== p.obra_erp) salvarDestino(p, comEmpresa(p, { obra_erp: o.Cod_obr }), campo, p.obra_erp); },
   });
+  conteudo.querySelectorAll("[data-obra-manual]").forEach((campo) => ligarCampoObra(campo, pessoas[Number(campo.dataset.obraManual)]));
+  // "alterar": a obra da contabilidade vira um campo para escolher outra obra da mesma empresa na UAU.
+  conteudo.querySelectorAll("[data-alterar-obra]").forEach((botao) => botao.addEventListener("click", () => {
+    const i = Number(botao.dataset.alterarObra);
+    const p = pessoas[i];
+    const celula = botao.closest(".col-local__obra");
+    celula.innerHTML = `${campoManual("obra", i, p, p.obra_erp, "Obra…", "Obra")}
+      <span class="obra-contabilidade">Escolha a nova obra da empresa ${esc(p.empresa_erp)}. Contabilidade: <b>${esc(p.obra_erp ?? "sem obra")}</b></span>`;
+    const campo = celula.querySelector("input");
+    ligarCampoObra(campo, p);
+    campo.focus();
+  }));
+  conteudo.querySelectorAll("[data-obra-contabilidade]").forEach((botao) => botao.addEventListener("click", async () => {
+    const p = pessoas[Number(botao.dataset.obraContabilidade)];
+    if (!window.confirm(`Voltar ${p.nome} para a obra da contabilidade (${p.obra_contabilidade || "sem obra"})?`)) return;
+    try {
+      await api("/api/depara/colaboradores/obra-manual/remover", { method: "POST", headers: JSON_HEADERS,
+        body: JSON.stringify({ chave: p.chave }) });
+      toast(`${p.nome} voltou para a obra da contabilidade.`);
+      await recarregarMantendo();
+    } catch (erro) { toast(erro.message, true); }
+  }));
   conteudo.querySelectorAll("[data-vinculo-manual]").forEach((campo) => {
     const p = pessoas[Number(campo.dataset.vinculoManual)];
     ligarAutocompletar(campo, {
@@ -2781,6 +2828,7 @@ async function tabelaColaboradores(conteudo, estado = {}) {
   // Carrega o planejamento de cada obra (uma vez por obra) e monta a coluna Item.
   const automaticas = [];
   await precarga;
+  if (!valeAinda()) return;
   await Promise.all(obras.map(async (chaveObra) => {
     const [emp, obra] = chaveObra.split("|");
     const daObra = pessoas.map((p, i) => [p, i]).filter(([p]) => p.insumo && `${p.empresa_erp}|${p.obra_erp}` === chaveObra);
@@ -2788,11 +2836,13 @@ async function tabelaColaboradores(conteudo, estado = {}) {
     try {
       plano = await planejamentoDaObra(emp, obra);
     } catch (erro) {
+      if (!valeAinda()) return;
       daObra.forEach(([, i]) => {
         linhaDe(i).querySelector("[data-item]").innerHTML = `<span class="muted">Não foi possível ler a UAU</span>`;
       });
       return;
     }
+    if (!valeAinda()) return;
     daObra.forEach(([p, i]) => {
       const tr = linhaDe(i);
       const celula = tr.querySelector("[data-item]");
@@ -2835,6 +2885,7 @@ async function tabelaColaboradores(conteudo, estado = {}) {
       });
     });
   }));
+  if (!valeAinda()) return;
   if (automaticas.length) {
     try {
       await api("/api/depara/colaboradores/classificar", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(automaticas) });

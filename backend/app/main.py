@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import acesso, db, processos, servico, uau
 from .config import BASE_DIR, COLUNAS_IMPORTACAO, DATA_DIR, MARKA, MIRAUS, ROTAS_PROCESSO
-from .parsers import ArquivoInvalido, normalizar, so_digitos
+from .parsers import MARKA_BASE_EMPRESA, ArquivoInvalido, normalizar, so_digitos
 
 WEB_DIR = BASE_DIR / "web"
 TEMP_DIR = DATA_DIR / "tmp"
@@ -536,6 +536,35 @@ def excluir_colaboradores(itens: List[ColaboradorExcluir]) -> Dict[str, Any]:
     linhas = [{"chave": _chave_exclusao_valida(i.chave), "cpf": i.chave.split("|")[0],
                "nome": (i.nome or "").strip() or None, "empresa": (i.empresa or "").strip()[:120] or None} for i in itens]
     return {"ok": True, "excluidos": db.excluir_colaboradores(linhas)}
+
+
+class ObraManual(BaseModel):
+    chave: str = Field(min_length=12, max_length=40)  # "CPF|código da empresa na contabilidade"
+    empresa_erp: int
+    obra_erp: str = Field(min_length=1)
+    insumo: Optional[str] = None
+    obra_contabilidade: Optional[str] = None
+
+
+@app.post("/api/depara/colaboradores/obra-manual")
+def obra_manual_colaborador(item: ObraManual) -> Dict[str, Any]:
+    """Troca manual da obra de um colaborador (no lugar da obra da contabilidade). Obra e vínculo são conferidos na
+    UAU; sem vínculo escolhido, vale o do DE/PARA de Cargo da nova obra."""
+    chave = _chave_exclusao_valida(item.chave)
+    if chave.endswith("|avulso") or int(chave.split("|")[1] or 0) >= MARKA_BASE_EMPRESA:
+        raise HTTPException(status_code=400, detail="Para este colaborador a obra já é escolhida nesta aba.")
+    obra, insumo = _obra_e_vinculo_na_uau(item.empresa_erp, item.obra_erp, item.insumo)
+    db.salvar_obra_manual(chave, chave.split("|")[0], item.empresa_erp, obra, insumo,
+                          (item.obra_contabilidade or "").strip() or None)
+    return {"ok": True, "obra_erp": obra, "insumo": insumo}
+
+
+@app.post("/api/depara/colaboradores/obra-manual/remover")
+def remover_obra_manual_colaborador(item: ColaboradorExcluir) -> Dict[str, Any]:
+    """Volta à obra da contabilidade."""
+    if not db.remover_obra_manual(_chave_exclusao_valida(item.chave)):
+        raise HTTPException(status_code=404, detail="Este colaborador não tem obra alterada manualmente.")
+    return {"ok": True}
 
 
 @app.post("/api/depara/colaboradores/restaurar")

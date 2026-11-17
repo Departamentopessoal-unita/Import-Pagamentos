@@ -80,3 +80,14 @@ def test_saldo_da_importacao_lista_os_vinculos_sem_verba():
             "destinos": destinos, "erros": [], "resumo": {"sem_saldo": 1, "falta_total": 150.0}}):
         s = servico.saldo_da_importacao({"gravado": None, "linhas": [{"_ok": True}]})
     assert [d["insumo"] for d in s["faltando"]] == ["IP00001"] and "gravacoes" not in s["faltando"][0]
+
+
+def test_le_texto_com_palavras_grudadas_da_pypdf_7():
+    """A pypdf 7 extrai sem os espaços entre nome, código, data e função (ex.: "BRAZ3 13/01/2025Analista")."""
+    texto = TEXTO.replace("ANA DE SOUZA 3 13/01/2025 Analista", "ANA DE SOUZA3 13/01/2025Analista") \
+                 .replace("BRUNO LIMA 8 13/01/2025 Operador", "BRUNO LIMA8 13/01/2025Operador") \
+                 .replace("Nome do colaborador Código", "Nome do colaboradorCódigo")
+    r = liquido_miraus_do_texto(texto)
+    assert [e["nome"] for e in r["empregados"]][:2] == ["ANA DE SOUZA", "BRUNO LIMA"]
+    assert [e["cargo"] for e in r["empregados"]][:2] == ["Analista Administrativo d", "Operador de Cremalheira"]
+    assert [p["valor"] for p in r["liquidos"]["pagamentos"]][:2] == [2599.06, 2671.26]

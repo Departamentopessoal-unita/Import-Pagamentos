@@ -1205,3 +1205,8 @@ body[data-papel="visualizador"] .col-sel { display: none; }
 .painel-pendencias table td:nth-child(3) { white-space: normal; min-width: 200px; }
 .tabela-validacoes td:nth-child(2) { min-width: 140px; }
 .painel-pendencias table td:nth-child(1), .painel-pendencias table td:nth-child(2) { white-space: normal; }
+/* Obra alterada manualmente na aba Colaboradores */
+.selo--manual { background: var(--warning-soft); color: var(--warning); }
+.obra-contabilidade { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); }
+.col-local .link--acao { font-size: 13px; padding: 0; border: 0; background: none; cursor: pointer;
+  color: var(--primary-hover); text-decoration: underline; }

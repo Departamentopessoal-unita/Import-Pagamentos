@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261130a">
+  <link rel="stylesheet" href="css/styles.css?v=20261130c">
   <link rel="stylesheet" href="unita-login/unita-login.css">
 </head>
 <body>
@@ -26,6 +26,7 @@
         <a href="#/validacoes" data-rota="validacoes">Validações</a>
         <a href="#/historico" data-rota="historico">Histórico</a>
         <a href="#/parametros" data-rota="parametros">Parâmetros</a>
+        <a href="#/usuarios" data-rota="usuarios" id="nav-usuarios" hidden>Usuários</a>
       </nav>
       <div class="usuario" id="usuario" hidden>
         <span class="usuario__nome" id="usuario-nome"></span>
@@ -343,34 +344,58 @@
           <p class="muted" data-so-admin-aviso hidden>Liberar ou travar o envio é só para o administrador.</p>
           <div class="parametro__acoes"><button class="btn btn--primary" type="submit">Gravar</button></div>
         </form>
-        <section class="card parametro parametro--largo" id="card-usuarios" hidden>
-          <h2 class="card__titulo">Usuários</h2>
-          <p class="muted"><b>Visualizador</b>: consulta telas e baixa extrações. <b>Importador</b>: envia arquivos, preenche,
-            grava e gera processos. <b>Administrador</b>: tudo isso, mais usuários e a liberação do envio ao UAU.</p>
-          <div class="tabela-wrap">
-            <table class="tabela tabela--usuarios">
-              <thead><tr><th>E-mail</th><th>Nome</th><th>Papel</th><th>Ativo</th><th></th></tr></thead>
-              <tbody id="usuarios-lista"></tbody>
-            </table>
-          </div>
-          <form class="usuarios-convite" id="form-convite" novalidate>
-            <label class="campo"><span>E-mail <em>*</em></span><input type="email" name="email" required></label>
-            <label class="campo"><span>Nome</span><input type="text" name="nome" maxlength="120"></label>
-            <label class="campo"><span>Papel</span>
-              <select name="papel">
-                <option value="visualizador">Visualizador</option>
-                <option value="importador">Importador</option>
-                <option value="admin">Administrador</option>
-              </select></label>
-            <button class="btn btn--primary" type="submit">Adicionar</button>
-          </form>
-          <p class="muted">Cadastre o e-mail da conta Microsoft da Unità da pessoa: ela entra pelo botão "Entrar com
-            Microsoft 365". Quem não está cadastrado (ou está inativo) não entra.</p>
-        </section>
       </div>
     </section>
   </template>
 
-  <script src="js/app.js?v=20261130b" type="module"></script>
+  <!-- Usuários: cadastro de quem entra no sistema (só administrador, só na versão publicada) -->
+  <template id="tpl-usuarios">
+    <section class="pagina">
+      <div class="pagina__cabecalho">
+        <div>
+          <h1>Usuários</h1>
+          <p class="muted">Quem pode entrar no sistema e o que cada um pode fazer. A pessoa entra com a conta Microsoft
+            da Unità do e-mail cadastrado; quem não está cadastrado (ou está inativo) não entra.</p>
+        </div>
+      </div>
+
+      <div class="usuarios-resumo" id="usuarios-resumo"></div>
+
+      <section class="card">
+        <h2 class="card__titulo">Adicionar usuário</h2>
+        <form class="usuarios-convite" id="form-convite" novalidate>
+          <label class="campo"><span>E-mail <em>*</em></span><input type="email" name="email" required
+            placeholder="nome@unitaengenharia.com.br"></label>
+          <label class="campo"><span>Nome</span><input type="text" name="nome" maxlength="120"></label>
+          <label class="campo"><span>Papel</span>
+            <select name="papel">
+              <option value="visualizador">Visualizador</option>
+              <option value="importador">Importador</option>
+              <option value="admin">Administrador</option>
+            </select></label>
+          <button class="btn btn--primary" type="submit">Adicionar</button>
+        </form>
+        <p class="muted usuarios-papeis"><b>Visualizador</b>: consulta telas e baixa extrações. <b>Importador</b>: envia
+          arquivos, preenche, grava e gera processos. <b>Administrador</b>: tudo isso, mais usuários e a liberação do
+          envio ao UAU.</p>
+      </section>
+
+      <section class="card">
+        <div class="usuarios-barra">
+          <h2 class="card__titulo">Cadastrados</h2>
+          <input type="search" id="usuarios-busca" placeholder="Buscar por e-mail ou nome" aria-label="Buscar usuário">
+        </div>
+        <div class="tabela-wrap">
+          <table class="tabela tabela--usuarios">
+            <thead><tr><th>E-mail</th><th>Nome</th><th>Papel</th><th>Ativo</th><th>Último acesso</th><th></th></tr></thead>
+            <tbody id="usuarios-lista"></tbody>
+          </table>
+        </div>
+        <p class="muted" id="usuarios-vazio" hidden>Nenhum usuário encontrado.</p>
+      </section>
+    </section>
+  </template>
+
+  <script src="js/app.js?v=20261130c" type="module"></script>
 </body>
 </html>

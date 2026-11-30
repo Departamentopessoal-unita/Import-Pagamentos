@@ -277,6 +277,8 @@ async function rotear() {
     informacoes: "#/arquivos", erp: "#/arquivos", tabelas: `#/preenchimentos/${sub || "empresas"}` };
   if (antigos[rota]) return irPara(antigos[rota]);
   const nome = Object.keys(VIEWS).includes(rota) ? rota : "arquivos";
+  // Usuários: só o administrador, e só com o login ligado (versão publicada).
+  if (nome === "usuarios" && !(auth.ativo && auth.usuario?.papel === "admin")) return irPara("#/arquivos");
   // Visualizador não envia arquivos: a tela inicial dele é o Histórico.
   if (nome === "arquivos" && document.body.dataset.papel === "visualizador") return irPara("#/historico");
   document.querySelectorAll(".nav a").forEach((a) => a.classList.toggle("is-ativa", a.dataset.rota === nome));
@@ -333,7 +335,7 @@ function montar(templateId) {
   return app.firstElementChild;
 }
 
-// Menu: Inserção de Arquivos · Preenchimentos · Importação · Validações · Histórico · Parâmetros
+// Menu: Inserção de Arquivos · Preenchimentos · Importação · Validações · Histórico · Parâmetros · Usuários (admin)
 const SUBS_PREENCHIMENTOS = ["empresas", "obras", "cargos", "colaboradores", "beneficios", "guias"];
 const VIEWS = {
   arquivos: viewImportacao,
@@ -342,6 +344,7 @@ const VIEWS = {
   validacoes: viewValidacoes,
   historico: viewHistorico,
   parametros: viewConfiguracoes,
+  usuarios: viewUsuarios,
 };
 
 // ---------------------------------------------------------------- Importação
@@ -3132,7 +3135,6 @@ async function viewConfiguracoes() {
     } catch (erro) { toast(erro.message, true); }
   });
   travarLiberacao(pagina);
-  cartaoUsuarios(pagina).catch((erro) => toast(erro.message, true));
 
   // ITEMPROCESSO por colaborador: CPFs com código próprio (ex.: pró-labore).
   const listaCpf = pagina.querySelector("#cpf-lista");
@@ -3168,23 +3170,44 @@ async function viewConfiguracoes() {
   });
 }
 
-// ---------------------------------------------------------------- Usuários (Parâmetros, só administrador)
+// ---------------------------------------------------------------- Usuários (tela própria, só administrador)
 const ROTULOS_PAPEL = { visualizador: "Visualizador", importador: "Importador", admin: "Administrador" };
 
-async function cartaoUsuarios(pagina) {
-  const cartao = pagina.querySelector("#card-usuarios");
-  if (!auth.ativo || auth.usuario?.papel !== "admin") return;
-  cartao.hidden = false;
-  const corpo = cartao.querySelector("#usuarios-lista");
-  const desenhar = async () => {
-    const usuarios = await api("/api/usuarios");
-    corpo.innerHTML = usuarios.map((u) => `
-      <tr data-id="${esc(u.id)}">
+function dataHoraCurta(valor) {
+  if (!valor) return "";
+  const data = new Date(valor);
+  return Number.isNaN(data.getTime()) ? "" : data.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+}
+
+async function viewUsuarios() {
+  const pagina = montar("tpl-usuarios");
+  const corpo = pagina.querySelector("#usuarios-lista");
+  const busca = pagina.querySelector("#usuarios-busca");
+  const vazio = pagina.querySelector("#usuarios-vazio");
+  const resumo = pagina.querySelector("#usuarios-resumo");
+  let usuarios = [];
+
+  const desenharResumo = () => {
+    const ativos = usuarios.filter((u) => u.ativo);
+    const contar = (papel) => ativos.filter((u) => u.papel === papel).length;
+    const item = (rotulo, valor) => `<div class="usuarios-resumo__item"><span>${rotulo}</span><strong>${valor}</strong></div>`;
+    resumo.innerHTML = item("Ativos", ativos.length) + item("Administradores", contar("admin"))
+      + item("Importadores", contar("importador")) + item("Visualizadores", contar("visualizador"))
+      + item("Inativos", usuarios.length - ativos.length);
+  };
+
+  const desenharLista = () => {
+    const termo = busca.value.trim().toLowerCase();
+    const visiveis = usuarios.filter((u) => !termo || `${u.email} ${u.nome || ""}`.toLowerCase().includes(termo));
+    vazio.hidden = visiveis.length > 0;
+    corpo.innerHTML = visiveis.map((u) => `
+      <tr data-id="${esc(u.id)}" class="${u.ativo ? "" : "usuario--inativo"}">
         <td>${esc(u.email)}${u.id === auth.usuario.id ? ' <span class="muted">(você)</span>' : ""}</td>
         <td><input type="text" name="nome" maxlength="120" value="${esc(u.nome || "")}" aria-label="Nome de ${esc(u.email)}"></td>
         <td><select name="papel" aria-label="Papel de ${esc(u.email)}">${Object.entries(ROTULOS_PAPEL).map(([v, r]) =>
           `<option value="${v}" ${u.papel === v ? "selected" : ""}>${r}</option>`).join("")}</select></td>
         <td><input type="checkbox" name="ativo" ${u.ativo ? "checked" : ""} aria-label="${esc(u.email)} ativo"></td>
+        <td class="muted">${esc(dataHoraCurta(u.ultimo_login_em)) || "nunca entrou"}</td>
         <td><button class="btn btn--secondary btn--sm" type="button">Gravar</button></td>
       </tr>`).join("");
     corpo.querySelectorAll("tr").forEach((linha) => linha.querySelector("button").addEventListener("click", async () => {
@@ -3193,11 +3216,19 @@ async function cartaoUsuarios(pagina) {
         await api(`/api/usuarios/${encodeURIComponent(linha.dataset.id)}`, { method: "PUT", headers: JSON_HEADERS,
           body: JSON.stringify({ papel: c("papel").value, ativo: c("ativo").checked, nome: c("nome").value.trim() }) });
         toast("Usuário gravado. O papel novo vale na próxima ação da pessoa.");
+        await carregar();
       } catch (erro) { toast(erro.message, true); }
     }));
   };
-  await desenhar();
-  const form = cartao.querySelector("#form-convite");
+
+  const carregar = async () => {
+    usuarios = await api("/api/usuarios");
+    desenharResumo();
+    desenharLista();
+  };
+
+  busca.addEventListener("input", desenharLista);
+  const form = pagina.querySelector("#form-convite");
   form.addEventListener("submit", async (evento) => {
     evento.preventDefault();
     if (!form.checkValidity()) return form.reportValidity();
@@ -3207,9 +3238,10 @@ async function cartaoUsuarios(pagina) {
         body: JSON.stringify({ email: e.email.value.trim(), nome: e.nome.value.trim(), papel: e.papel.value }) });
       toast(`${e.email.value.trim()} cadastrado. A pessoa já pode entrar com a conta Microsoft da Unità.`);
       form.reset();
-      await desenhar();
+      await carregar();
     } catch (erro) { toast(erro.message, true); }
   });
+  await carregar();
 }
 
 // ---------------------------------------------------------------- papel na tela
@@ -3231,6 +3263,7 @@ let observandoPapel = false;
 function aplicarPapel() {
   const u = auth.usuario;
   document.body.dataset.papel = u ? u.papel : "admin";
+  document.getElementById("nav-usuarios").hidden = !(auth.ativo && u?.papel === "admin");
   const chip = document.getElementById("usuario");
   chip.hidden = !(auth.ativo && u);
   if (auth.ativo && u) {

@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -29,7 +29,8 @@ async def login_e_permissao(request: Request, call_next):
     """Com o login ligado (versão publicada), toda chamada /api/ precisa de um usuário com o papel exigido."""
     try:
         usuario = await run_in_threadpool(acesso.autorizar, request.method, request.url.path,
-                                          request.headers.get("cookie"), request.headers.get("x-requested-with"))
+                                          request.headers.get("cookie"), request.headers.get("x-requested-with"),
+                                          request.headers.get("authorization"))
     except acesso.SemAcesso as erro:
         return JSONResponse(status_code=erro.status, content={"detail": str(erro)})
     request.state.usuario = usuario
@@ -176,13 +177,21 @@ def _para_o_login(erro: Optional[str] = None, cookies: Tuple[str, ...] = ()) -> 
     return resposta
 
 
+def _resposta_popup(dados: Dict[str, Any], cookies: Tuple[str, ...] = ()) -> HTMLResponse:
+    resposta = HTMLResponse(acesso.pagina_popup(dados))
+    resposta.headers["Cache-Control"] = "no-store"
+    for cookie in cookies:
+        resposta.headers.append("set-cookie", cookie)
+    return resposta
+
+
 @app.get("/api/auth/microsoft/start")
-def login_microsoft_inicio() -> RedirectResponse:
-    """Manda o navegador para a tela de login da Microsoft."""
+def login_microsoft_inicio(popup: bool = False) -> Any:
+    """Manda o navegador para a tela de login da Microsoft (com popup=1, a tela abriu numa janela pop-up)."""
     try:
-        endereco, cookie_state = acesso.inicio()
+        endereco, cookie_state = acesso.inicio(popup)
     except acesso.LoginRecusado as erro:
-        return _para_o_login(str(erro))
+        return _resposta_popup({"erro": str(erro)}) if popup else _para_o_login(str(erro))
     resposta = RedirectResponse(endereco, status_code=302)
     resposta.headers["Cache-Control"] = "no-store"
     resposta.headers.append("set-cookie", cookie_state)
@@ -190,15 +199,24 @@ def login_microsoft_inicio() -> RedirectResponse:
 
 
 @app.get("/api/auth/microsoft/callback")
-def login_microsoft_retorno(request: Request) -> RedirectResponse:
-    """Volta da Microsoft (URL registrada no Entra): confere e grava a sessão. Erros vão para a tela de login."""
+def login_microsoft_retorno(request: Request) -> Any:
+    """Volta da Microsoft (URL registrada no Entra): confere e grava a sessão. Erros vão para a tela de login.
+    No pop-up, a resposta é uma página que entrega a sessão (ou o erro) à tela do sistema e fecha a janela."""
+    parametros = dict(request.query_params)
+    popup = acesso.em_popup(parametros)
     try:
-        id_usuario = acesso.retorno(dict(request.query_params), request.headers.get("cookie"))
+        id_usuario = acesso.retorno(parametros, request.headers.get("cookie"))
     except acesso.LoginRecusado as erro:
-        return _para_o_login(str(erro), (acesso.cookie_oidc_apagado(),))
+        mensagem = str(erro)
     except Exception:
-        return _para_o_login("Não foi possível entrar. Tente de novo.", (acesso.cookie_oidc_apagado(),))
-    return _para_o_login(cookies=(acesso.cookie_oidc_apagado(), acesso.cookie_sessao(id_usuario)))
+        mensagem = "Não foi possível entrar. Tente de novo."
+    else:
+        sessao = acesso.valor_sessao(id_usuario)
+        cookies = (acesso.cookie_oidc_apagado(), acesso.cookie_sessao(id_usuario, sessao))
+        return _resposta_popup({"sessao": sessao}, cookies) if popup else _para_o_login(cookies=cookies)
+    if popup:
+        return _resposta_popup({"erro": mensagem}, (acesso.cookie_oidc_apagado(),))
+    return _para_o_login(mensagem, (acesso.cookie_oidc_apagado(),))
 
 
 @app.post("/api/auth/logout")

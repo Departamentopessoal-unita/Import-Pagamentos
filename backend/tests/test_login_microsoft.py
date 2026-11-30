@@ -54,8 +54,8 @@ def _cookies(resposta):
     return [v for k, v in resposta.headers if k == "set-cookie"]
 
 
-def _inicio(c, estado):
-    r = c.get("/api/auth/microsoft/start")
+def _inicio(c, estado, popup=False):
+    r = c.get("/api/auth/microsoft/start", query="popup=1" if popup else "")
     assert r.status_code == 302
     destino = urlparse(dict(r.headers)["location"])
     q = parse_qs(destino.query)
@@ -143,3 +143,36 @@ def test_cookie_de_outro_segredo_nao_vale():
         assert acesso._conferir(valor, "s") is None
         assert acesso._conferir(acesso._assinar("o", "p-ana", 3600), "s") is None  # state não serve de sessão
         assert acesso._conferir(acesso._assinar("s", "p-ana", -1), "s") is None  # vencido
+
+
+def test_popup_entrega_a_sessao_a_tela_e_ela_vale_no_cabecalho():
+    with microsoft() as (c, estado, _):
+        state, cookie_oidc = _inicio(c, estado, popup=True)
+        assert estado["nonce"].startswith("p.")
+        r = _retorno(c, state, cookie_oidc)
+        assert r.status_code == 200
+        pagina = r._corpo.decode()
+        assert "window.opener.postMessage(dados, alvo)" in pagina
+        assert '"https://importacao.exemplo"' in pagina  # só a origem do sistema recebe a sessão
+        sessao = json.loads(pagina.split("const dados = ", 1)[1].split(";", 1)[0])["sessao"]
+        assert acesso._conferir(sessao, "s") == "p-ana"
+        # dentro do iframe o cookie não chega: a sessão vai no cabeçalho Authorization
+        perfis = {"p-ana": {"id": "p-ana", "email": "ana@unita.com.br", "nome": None, "papel": "importador"}}
+        acesso.usuario_da_sessao = perfis.get
+        h = {"Authorization": f"Bearer {sessao}", "X-Requested-With": "importacao"}
+        assert c.get("/api/eu", headers=h).json()["papel"] == "importador"
+        assert c.get("/api/eu", headers={"Authorization": "Bearer falso"}).status_code == 401
+
+
+def test_popup_com_erro_mostra_a_mensagem_na_tela():
+    with microsoft({"preferred_username": "ze@unita.com.br"}) as (c, estado, _):
+        state, cookie_oidc = _inicio(c, estado, popup=True)
+        pagina = _retorno(c, state, cookie_oidc)._corpo.decode()
+        assert "ainda não tem acesso" in pagina and '"sessao"' not in pagina
+    with microsoft() as (c, estado, _):
+        state, _ = _inicio(c, estado, popup=True)
+        r = c.get("/api/auth/microsoft/callback", query=f"error=access_denied&state={state}")
+        assert r.status_code == 200 and "Login cancelado." in r._corpo.decode()
+        config.ENTRA_CLIENT_SECRET = ""
+        r = c.get("/api/auth/microsoft/start", query="popup=1")
+        assert r.status_code == 200 and "ENTRA_CLIENT_SECRET" in r._corpo.decode()

@@ -3,10 +3,11 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -28,7 +29,7 @@ async def login_e_permissao(request: Request, call_next):
     """Com o login ligado (versão publicada), toda chamada /api/ precisa de um usuário com o papel exigido."""
     try:
         usuario = await run_in_threadpool(acesso.autorizar, request.method, request.url.path,
-                                          request.headers.get("authorization"))
+                                          request.headers.get("cookie"), request.headers.get("x-requested-with"))
     except acesso.SemAcesso as erro:
         return JSONResponse(status_code=erro.status, content={"detail": str(erro)})
     request.state.usuario = usuario
@@ -163,8 +164,48 @@ class TipoLancamento(BaseModel):
 # ---------------------------------------------------------------------------
 @app.get("/api/auth/config")
 def configuracao_login() -> Dict[str, Any]:
-    """Pública: diz à tela se há login e onde fica o Supabase (a anon key é pública por natureza)."""
+    """Pública: diz à tela se há login (no computador local, sem ENTRA_CLIENT_ID, não há)."""
     return acesso.configuracao_publica()
+
+
+def _para_o_login(erro: Optional[str] = None, cookies: Tuple[str, ...] = ()) -> RedirectResponse:
+    resposta = RedirectResponse("/" + ("?erro=" + quote(erro) if erro else ""), status_code=302)
+    resposta.headers["Cache-Control"] = "no-store"
+    for cookie in cookies:
+        resposta.headers.append("set-cookie", cookie)
+    return resposta
+
+
+@app.get("/api/auth/microsoft/start")
+def login_microsoft_inicio() -> RedirectResponse:
+    """Manda o navegador para a tela de login da Microsoft."""
+    try:
+        endereco, cookie_state = acesso.inicio()
+    except acesso.LoginRecusado as erro:
+        return _para_o_login(str(erro))
+    resposta = RedirectResponse(endereco, status_code=302)
+    resposta.headers["Cache-Control"] = "no-store"
+    resposta.headers.append("set-cookie", cookie_state)
+    return resposta
+
+
+@app.get("/api/auth/microsoft/callback")
+def login_microsoft_retorno(request: Request) -> RedirectResponse:
+    """Volta da Microsoft (URL registrada no Entra): confere e grava a sessão. Erros vão para a tela de login."""
+    try:
+        id_usuario = acesso.retorno(dict(request.query_params), request.headers.get("cookie"))
+    except acesso.LoginRecusado as erro:
+        return _para_o_login(str(erro), (acesso.cookie_oidc_apagado(),))
+    except Exception:
+        return _para_o_login("Não foi possível entrar. Tente de novo.", (acesso.cookie_oidc_apagado(),))
+    return _para_o_login(cookies=(acesso.cookie_oidc_apagado(), acesso.cookie_sessao(id_usuario)))
+
+
+@app.post("/api/auth/logout")
+def sair() -> JSONResponse:
+    resposta = JSONResponse({"ok": True})
+    resposta.headers.append("set-cookie", acesso.cookie_sair())
+    return resposta
 
 
 @app.get("/api/eu")
@@ -181,8 +222,8 @@ class PerfilUsuario(BaseModel):
     nome: Optional[str] = Field(default=None, max_length=120)
 
 
-class Convite(BaseModel):
-    email: str = Field(min_length=5, max_length=200)
+class NovoUsuario(BaseModel):
+    email: str = Field(min_length=5, max_length=200, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     papel: str = "visualizador"
     nome: Optional[str] = Field(default=None, max_length=120)
 
@@ -213,13 +254,15 @@ def salvar_usuario(id_usuario: str, dados: PerfilUsuario, request: Request) -> D
     return {"ok": True}
 
 
-@app.post("/api/usuarios/convite", status_code=201)
-def convidar_usuario(dados: Convite, request: Request) -> Dict[str, Any]:
+@app.post("/api/usuarios", status_code=201)
+def cadastrar_usuario(dados: NovoUsuario) -> Dict[str, Any]:
+    """Cadastra uma pessoa: ela entra com a conta Microsoft da Unità deste e-mail."""
     _exige_banco_publicado()
     if dados.papel not in acesso.PAPEIS:
         raise HTTPException(status_code=400, detail="Papel inválido.")
-    id_usuario = acesso.convidar(dados.email.strip().lower(), str(request.base_url).rstrip("/") + "/")
-    db.salvar_perfil(id_usuario, dados.papel, True, (dados.nome or "").strip())
+    id_usuario = db.criar_perfil(dados.email.strip().lower(), dados.papel, (dados.nome or "").strip())
+    if not id_usuario:
+        raise HTTPException(status_code=409, detail="Este e-mail já está cadastrado.")
     return {"ok": True, "id": id_usuario}
 
 

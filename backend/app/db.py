@@ -180,7 +180,7 @@ PREENCHIMENTOS_PADRAO = {
 
 POSTGRES = bool(DATABASE_URL)
 _pool = None
-# Usuário logado na requisição em curso (id do Supabase Auth). Preenchido pelo servidor; vazio no sistema local.
+# Usuário logado na requisição em curso (id em "perfis"). Preenchido pelo servidor; vazio no sistema local.
 usuario_atual: ContextVar[Optional[str]] = ContextVar("usuario_atual", default=None)
 
 
@@ -1168,7 +1168,7 @@ def cache_uau_gravar(valores: Dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 # Perfis de acesso (só na versão publicada: a tabela vem das migrations do Supabase)
 # ---------------------------------------------------------------------------
-_CAMPOS_PERFIL = "id, email, nome, papel, ativo, criado_em, atualizado_em"
+_CAMPOS_PERFIL = "id, email, nome, papel, ativo, criado_em, atualizado_em, ultimo_login_em"
 
 
 def obter_perfil(id_usuario: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -1184,6 +1184,40 @@ def listar_perfis() -> List[Dict[str, Any]]:
         return []
     with transacao() as conn:
         return [dict(r) for r in conn.execute(f"SELECT {_CAMPOS_PERFIL} FROM perfis ORDER BY lower(email)")]
+
+
+def perfil_para_login(oid: Optional[str], email: str) -> Optional[Dict[str, Any]]:
+    """Perfil de quem entrou com a Microsoft: pelo oid (não muda se o e-mail mudar) ou, no primeiro login, pelo
+    e-mail cadastrado."""
+    if not POSTGRES or not (oid or email):
+        return None
+    with transacao() as conn:
+        r = None
+        if oid:
+            r = conn.execute(f"SELECT {_CAMPOS_PERFIL} FROM perfis WHERE entra_oid = ?", (oid,)).fetchone()
+        if not r and email:
+            r = conn.execute(f"SELECT {_CAMPOS_PERFIL} FROM perfis WHERE lower(email) = ? AND entra_oid IS NULL",
+                             (email.lower(),)).fetchone()
+    return dict(r) if r else None
+
+
+def registrar_login(id_usuario: str, oid: Optional[str], nome: Optional[str]) -> None:
+    """Guarda o oid da Microsoft e a hora do login; preenche o nome se ainda estiver vazio."""
+    if not POSTGRES:
+        return
+    with transacao() as conn:
+        conn.execute("UPDATE perfis SET entra_oid = coalesce(entra_oid, ?), ultimo_login_em = now(), "
+                     "nome = coalesce(nullif(nome, ''), ?) WHERE id = ?", (oid, nome or None, id_usuario))
+
+
+def criar_perfil(email: str, papel: str, nome: Optional[str]) -> Optional[str]:
+    """Cadastra uma pessoa (ela entra com a conta Microsoft deste e-mail). None se o e-mail já existir."""
+    with transacao() as conn:
+        if conn.execute("SELECT 1 FROM perfis WHERE lower(email) = ?", (email.lower(),)).fetchone():
+            return None
+        r = conn.execute("INSERT INTO perfis (email, nome, papel, atualizado_por) VALUES (?, ?, ?, ?) RETURNING id",
+                         (email.lower(), nome or None, papel, usuario_atual.get())).fetchone()
+    return str(r[0])
 
 
 def salvar_perfil(id_usuario: str, papel: str, ativo: bool, nome: Optional[str]) -> bool:

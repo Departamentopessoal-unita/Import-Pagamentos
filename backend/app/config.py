@@ -12,11 +12,27 @@ DATA_DIR = Path(os.environ.get("IMPORTACAO_DATA_DIR")
 DB_PATH = DATA_DIR / "importacao_v2.sqlite3"
 # Postgres (Supabase, pooler em modo transaction). Sem ela, o sistema usa o SQLite local acima.
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
-# Login (Supabase Auth). Sem SUPABASE_URL e SUPABASE_ANON_KEY o sistema abre sem login, como no computador local.
-# A anon key é pública por natureza (vai para o navegador); a service role key fica só no servidor (convites).
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
-SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "").strip()
-SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+
+def _env(nome: str) -> str:
+    """Variável de ambiente sem espaços, quebras de linha e aspas coladas junto do valor."""
+    valor = os.environ.get(nome, "").strip()
+    if len(valor) >= 2 and valor[0] == valor[-1] and valor[0] in "'\"":
+        valor = valor[1:-1].strip()
+    return valor
+
+
+# Login com a conta Microsoft (Entra ID), feito pelo próprio servidor (Kit Login Microsoft, trilha A).
+# Na Vercel o login está sempre ligado; no computador local, só se ENTRA_CLIENT_ID estiver definida (sem ela o
+# sistema abre direto, como sempre). Os valores vão só nas variáveis de ambiente, nunca no código.
+ENTRA_TENANT_ID = _env("ENTRA_TENANT_ID")
+ENTRA_CLIENT_ID = _env("ENTRA_CLIENT_ID")
+ENTRA_CLIENT_SECRET = _env("ENTRA_CLIENT_SECRET")
+SESSION_SECRET = _env("SESSION_SECRET")
+# Endereço público do sistema, sem barra no fim (a URL de retorno registrada no Entra sai dele). Na Vercel, sem
+# APP_URL, usa o domínio de produção do projeto.
+APP_URL = (_env("APP_URL") or (f"https://{_env('VERCEL_PROJECT_PRODUCTION_URL')}"
+                               if _env("VERCEL_PROJECT_PRODUCTION_URL") else "")).rstrip("/")
+LOGIN_LIGADO = bool(os.environ.get("VERCEL") or ENTRA_CLIENT_ID)
 
 # Arquivo com os dados de acesso à API UAU. Fica fora da pasta do sistema (nunca copie para cá).
 ACESSO_UAU_PATH = Path(os.environ.get(

@@ -163,50 +163,13 @@ function toast(mensagem, erro = false) {
   toast.t = setTimeout(() => (toastEl.hidden = true), 4500);
 }
 
-// ---------------------------------------------------------------- login (Supabase Auth)
-// No computador local o servidor diz que o login está desligado e nada disto aparece. Na versão publicada, a
-// sessão (tokens do Supabase) fica no navegador e o token vai em toda chamada à API; o servidor confere o papel.
-const SESSAO_KEY = "importacao.sessao";
-const auth = { ativo: false, url: null, anon: null, convites: false, sessao: null, usuario: null };
-
-function lerSessao() {
-  try { return JSON.parse(localStorage.getItem(SESSAO_KEY) || "null"); } catch (_) { return null; }
-}
-function guardarSessao(dados) {
-  auth.sessao = dados ? {
-    access_token: dados.access_token, refresh_token: dados.refresh_token,
-    expira: Date.now() + (Number(dados.expires_in) || 3600) * 1000,
-  } : null;
-  try { auth.sessao ? localStorage.setItem(SESSAO_KEY, JSON.stringify(auth.sessao)) : localStorage.removeItem(SESSAO_KEY); }
-  catch (_) { /* navegador sem armazenamento: a sessão vale só nesta aba */ }
-}
-
-async function chamarAuth(caminho, { metodo = "POST", corpo, token } = {}) {
-  const resposta = await fetch(auth.url + "/auth/v1" + caminho, {
-    method: metodo,
-    headers: { apikey: auth.anon, "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: corpo ? JSON.stringify(corpo) : undefined,
-  });
-  const dados = await resposta.json().catch(() => ({}));
-  if (!resposta.ok) {
-    const texto = dados.error_description || dados.msg || dados.message || `Erro ${resposta.status}`;
-    throw new Error(/invalid login credentials/i.test(texto) ? "E-mail ou senha incorretos." : texto);
-  }
-  return dados;
-}
-
-let renovando = null;
-async function tokenAtual() {
-  if (!auth.ativo) return null;
-  if (!auth.sessao) return null;
-  if (Date.now() < auth.sessao.expira - 60_000) return auth.sessao.access_token;
-  // Vence em menos de 1 minuto: renova (uma renovação por vez, mesmo com várias chamadas ao mesmo tempo).
-  renovando = renovando || chamarAuth("/token?grant_type=refresh_token", { corpo: { refresh_token: auth.sessao.refresh_token } })
-    .then((dados) => { guardarSessao(dados); return dados.access_token; })
-    .catch(() => { guardarSessao(null); return null; })
-    .finally(() => { renovando = null; });
-  return renovando;
-}
+// ---------------------------------------------------------------- login (conta Microsoft)
+// No computador local o servidor diz que o login está desligado e nada disto aparece. Na versão publicada, quem
+// cuida do login é o servidor: a sessão é um cookie HttpOnly (o navegador não guarda token nenhum) e o servidor
+// confere o papel a cada chamada. Toda chamada leva o cabeçalho X-Requested-With (proteção contra CSRF).
+const auth = { ativo: false, usuario: null };
+const CABECALHO_SISTEMA = { "X-Requested-With": "importacao" };
+try { localStorage.removeItem("importacao.sessao"); } catch (_) { /* tokens do login antigo (Supabase) */ }
 
 // Barra fina no topo enquanto houver chamada em andamento: a tela nunca fica parada sem sinal de que está carregando.
 let chamadasEmAndamento = 0;
@@ -228,8 +191,7 @@ function pedirRenovacaoUau(valor) {
 async function api(caminho, opcoes = {}) {
   const { semIndicador, ...opcoesFetch } = opcoes;
   opcoes = opcoesFetch;
-  const token = await tokenAtual();
-  if (token) opcoes = { ...opcoes, headers: { ...(opcoes.headers || {}), Authorization: `Bearer ${token}` } };
+  opcoes = { ...opcoes, headers: { ...(opcoes.headers || {}), ...CABECALHO_SISTEMA } };
   if (!semIndicador) marcarCarregando(1);
   let resposta;
   try {
@@ -240,7 +202,6 @@ async function api(caminho, opcoes = {}) {
   const renovar = resposta.headers.get("X-Uau-Renovar");
   if (renovar) pedirRenovacaoUau(renovar);
   if (resposta.status === 401 && auth.ativo) {
-    guardarSessao(null);
     mostrarLogin("Sua sessão terminou. Entre de novo.");
     throw new Error("Entre de novo para continuar.");
   }
@@ -3224,15 +3185,14 @@ async function cartaoUsuarios(pagina) {
   };
   await desenhar();
   const form = cartao.querySelector("#form-convite");
-  if (!auth.convites) { form.hidden = true; cartao.querySelector("#convite-indisponivel").hidden = false; return; }
   form.addEventListener("submit", async (evento) => {
     evento.preventDefault();
     if (!form.checkValidity()) return form.reportValidity();
     const e = form.elements;
     try {
-      await api("/api/usuarios/convite", { method: "POST", headers: JSON_HEADERS,
+      await api("/api/usuarios", { method: "POST", headers: JSON_HEADERS,
         body: JSON.stringify({ email: e.email.value.trim(), nome: e.nome.value.trim(), papel: e.papel.value }) });
-      toast(`Convite enviado para ${e.email.value.trim()}. A pessoa cria a senha pelo link do e-mail.`);
+      toast(`${e.email.value.trim()} cadastrado. A pessoa já pode entrar com a conta Microsoft da Unità.`);
       form.reset();
       await desenhar();
     } catch (erro) { toast(erro.message, true); }
@@ -3281,44 +3241,23 @@ function travarLiberacao(pagina) {
   if (aviso) aviso.hidden = false;
 }
 
-// Downloads (<a href="/api/...xlsx">) com login: o link comum não leva o token, então baixa por fetch.
-document.addEventListener("click", async (evento) => {
-  const link = evento.target.closest('a[href^="/api/"]');
-  if (!link || !auth.ativo) return;
-  evento.preventDefault();
-  try {
-    const token = await tokenAtual();
-    const resposta = await fetch(link.getAttribute("href"), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-    if (resposta.status === 401) { guardarSessao(null); return mostrarLogin("Sua sessão terminou. Entre de novo."); }
-    if (!resposta.ok) throw new Error((await resposta.json().catch(() => ({}))).detail || `Erro ${resposta.status}`);
-    const nome = (resposta.headers.get("content-disposition") || "").match(/filename\*?=(?:UTF-8'')?"?([^";]+)/i);
-    const url = URL.createObjectURL(await resposta.blob());
-    const a = Object.assign(document.createElement("a"), { href: url, download: nome ? decodeURIComponent(nome[1]) : "extracao.xlsx" });
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  } catch (erro) { toast(erro.message, true); }
-});
-
 // ---------------------------------------------------------------- tela de login
 const telaLogin = document.getElementById("tela-login");
+const botaoMicrosoft = document.getElementById("login-microsoft");
+const textoBotaoMicrosoft = botaoMicrosoft.innerHTML;
 
 function mensagemLogin(texto, erro = true) {
-  const p = document.getElementById("login-mensagem");
-  p.textContent = texto || "";
-  p.hidden = !texto;
-  p.classList.toggle("login__mensagem--ok", !erro);
-}
-
-function mostrarFormLogin(qual) {
-  ["form-login", "form-senha", "form-esqueci"].forEach((id) => { document.getElementById(id).hidden = id !== qual; });
+  const aviso = document.getElementById("login-mensagem");
+  aviso.textContent = texto || "";
+  aviso.hidden = !texto;
+  aviso.classList.toggle("ul-aviso-info", !erro);
 }
 
 function mostrarLogin(mensagem, erro = true) {
   document.body.classList.add("sem-login");
   telaLogin.hidden = false;
-  mostrarFormLogin("form-login");
   mensagemLogin(mensagem, erro);
-  telaLogin.querySelector('#form-login [name="email"]').focus();
+  botaoMicrosoft.focus();
 }
 
 async function entrouNoSistema() {
@@ -3333,75 +3272,36 @@ async function entrouNoSistema() {
   rotear();
 }
 
-document.getElementById("form-login").addEventListener("submit", async (evento) => {
-  evento.preventDefault();
-  const form = evento.currentTarget;
-  if (!form.checkValidity()) return form.reportValidity();
-  const botao = form.querySelector('[type="submit"]');
-  botao.disabled = true;
-  try {
-    guardarSessao(await chamarAuth("/token?grant_type=password",
-      { corpo: { email: form.elements.email.value.trim(), password: form.elements.senha.value } }));
-    form.elements.senha.value = "";
-    await entrouNoSistema();
-  } catch (erro) {
-    guardarSessao(null);
-    mensagemLogin(/sem acesso|Entre de novo/.test(erro.message)
-      ? "Seu usuário não tem acesso ativo ao sistema. Fale com o administrador." : erro.message);
-  } finally { botao.disabled = false; }
+// "Abrindo a Microsoft…" ao clicar; volta ao normal se a pessoa voltar para cá pelo botão Voltar do navegador.
+botaoMicrosoft.addEventListener("click", () => {
+  botaoMicrosoft.setAttribute("aria-disabled", "true");
+  botaoMicrosoft.innerHTML = '<span class="ul-girando"></span>Abrindo a Microsoft…';
 });
-
-document.getElementById("form-senha").addEventListener("submit", async (evento) => {
-  evento.preventDefault();
-  const form = evento.currentTarget;
-  if (!form.checkValidity()) return form.reportValidity();
-  if (form.elements.senha.value !== form.elements.confirmacao.value) return mensagemLogin("As duas senhas não são iguais.");
-  try {
-    await chamarAuth("/user", { metodo: "PUT", token: auth.sessao?.access_token, corpo: { password: form.elements.senha.value } });
-    form.reset();
-    await entrouNoSistema();
-  } catch (erro) { mensagemLogin(erro.message); }
-});
-
-document.getElementById("login-esqueci").addEventListener("click", () => { mensagemLogin(""); mostrarFormLogin("form-esqueci"); });
-document.getElementById("esqueci-voltar").addEventListener("click", () => { mensagemLogin(""); mostrarFormLogin("form-login"); });
-document.getElementById("form-esqueci").addEventListener("submit", async (evento) => {
-  evento.preventDefault();
-  const form = evento.currentTarget;
-  if (!form.checkValidity()) return form.reportValidity();
-  try {
-    await chamarAuth("/recover?redirect_to=" + encodeURIComponent(location.origin + "/"), { corpo: { email: form.elements.email.value.trim() } });
-    mostrarFormLogin("form-login");
-    mensagemLogin("Se o e-mail tiver acesso, o link para criar a senha chega em alguns minutos.", false);
-  } catch (erro) { mensagemLogin(erro.message); }
+window.addEventListener("pageshow", () => {
+  botaoMicrosoft.removeAttribute("aria-disabled");
+  botaoMicrosoft.innerHTML = textoBotaoMicrosoft;
 });
 
 document.getElementById("usuario-sair").addEventListener("click", async () => {
   if (temAlteracoes() && !window.confirm("Há alterações não gravadas nesta tela. Sair mesmo assim?")) return;
-  const token = auth.sessao?.access_token;
-  guardarSessao(null);
+  await fetch("/api/auth/logout", { method: "POST", headers: CABECALHO_SISTEMA }).catch(() => {});
   auth.usuario = null;
-  if (token) chamarAuth("/logout", { token }).catch(() => {});
   app.innerHTML = "";
   document.getElementById("usuario").hidden = true;
   mostrarLogin("Você saiu do sistema.", false);
 });
 
-// Link do e-mail (convite ou "esqueci a senha"): o Supabase volta com os tokens no endereço (#access_token=...).
-function sessaoDoEndereco() {
-  const hash = location.hash.replace(/^#/, "");
-  if (!/(^|&)(access_token|error)=/.test(hash)) return null;
-  const p = new URLSearchParams(hash);
-  history.replaceState(null, "", location.pathname + location.search);
-  if (p.get("error")) return { erro: p.get("error_description") || "O link do e-mail não vale mais. Peça um novo." };
-  return { dados: { access_token: p.get("access_token"), refresh_token: p.get("refresh_token"), expires_in: p.get("expires_in") },
-           tipo: p.get("type") };
+// Erro devolvido pelo servidor no retorno da Microsoft (/?erro=...): mostra no cartão e limpa o endereço.
+function erroDoEndereco() {
+  const erro = new URLSearchParams(location.search).get("erro");
+  if (erro) history.replaceState(null, "", location.pathname + location.hash);
+  return erro;
 }
 
 // ---------------------------------------------------------------- início
 async function iniciarSistema() {
   const config = await fetch("/api/auth/config").then((r) => r.json()).catch(() => ({ ativo: false }));
-  Object.assign(auth, { ativo: Boolean(config.ativo), url: config.supabase_url, anon: config.anon_key, convites: Boolean(config.convites) });
+  auth.ativo = Boolean(config.ativo);
   window.addEventListener("hashchange", () => { if (!auth.ativo || auth.usuario) rotear(); });
   if (!auth.ativo) {  // computador local: sem login, como sempre
     auth.usuario = null;
@@ -3409,23 +3309,12 @@ async function iniciarSistema() {
     if (!location.hash) location.hash = "#/arquivos";
     return rotear();
   }
-  const doLink = sessaoDoEndereco();
-  if (doLink?.erro) return mostrarLogin(doLink.erro);
-  if (doLink) {
-    guardarSessao(doLink.dados);
-    if (["invite", "recovery", "signup"].includes(doLink.tipo)) {
-      document.body.classList.add("sem-login");
-      telaLogin.hidden = false;
-      mostrarFormLogin("form-senha");
-      document.getElementById("senha-explicacao").textContent = doLink.tipo === "recovery"
-        ? "Crie uma senha nova para entrar no sistema." : "Bem-vindo! Crie sua senha para entrar no sistema.";
-      return;
-    }
-  } else {
-    auth.sessao = lerSessao();
-  }
-  if (!(await tokenAtual())) return mostrarLogin();
-  try { await entrouNoSistema(); } catch (erro) { if (!telaLogin.hidden) return; mostrarLogin(erro.message); }
+  const erro = erroDoEndereco();
+  if (erro) return mostrarLogin(erro);
+  // Já tem sessão (cookie)? Confere sem mostrar "sessão terminou" a quem só está abrindo o sistema.
+  const sessao = await fetch("/api/eu").catch(() => null);
+  if (!sessao || sessao.status === 401) return mostrarLogin();
+  try { await entrouNoSistema(); } catch (falha) { if (!telaLogin.hidden) return; mostrarLogin(falha.message); }
 }
 
 iniciarSistema();

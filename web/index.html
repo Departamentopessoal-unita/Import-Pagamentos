@@ -9,7 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261111a">
+  <link rel="stylesheet" href="css/styles.css?v=20261130a">
+  <link rel="stylesheet" href="unita-login/unita-login.css">
 </head>
 <body>
   <header class="topbar">
@@ -34,39 +35,36 @@
     </div>
   </header>
 
-  <!-- Login (só na versão publicada; no computador local o sistema abre direto) -->
+  <!-- Login com a conta Microsoft, no modelo "Kit - Tela de Login Unità" (só na versão publicada; no computador
+       local o sistema abre direto). O visual fica em unita-login/ e não mexe no resto do sistema. -->
   <div class="login" id="tela-login" hidden>
-    <div class="login__caixa">
-      <img src="assets/logo-unita-white.png" alt="Unità Engenharia" class="login__logo">
-      <h1 class="login__titulo">Importação de Pagamentos <span class="brand__sub">ERP UAU</span></h1>
-
-      <form id="form-login" class="login__form" novalidate>
-        <label class="campo"><span>E-mail</span>
-          <input type="email" name="email" autocomplete="username" required></label>
-        <label class="campo"><span>Senha</span>
-          <input type="password" name="senha" autocomplete="current-password" required></label>
-        <button class="btn btn--primary btn--grande" type="submit" data-leitura>Entrar</button>
-        <button class="login__link" type="button" id="login-esqueci" data-leitura>Esqueci minha senha</button>
-      </form>
-
-      <form id="form-senha" class="login__form" novalidate hidden>
-        <p class="muted" id="senha-explicacao">Crie sua senha para entrar no sistema.</p>
-        <label class="campo"><span>Nova senha</span>
-          <input type="password" name="senha" autocomplete="new-password" minlength="8" required></label>
-        <label class="campo"><span>Repita a senha</span>
-          <input type="password" name="confirmacao" autocomplete="new-password" minlength="8" required></label>
-        <button class="btn btn--primary btn--grande" type="submit" data-leitura>Salvar senha e entrar</button>
-      </form>
-
-      <form id="form-esqueci" class="login__form" novalidate hidden>
-        <p class="muted">Informe seu e-mail: você recebe um link para criar uma senha nova.</p>
-        <label class="campo"><span>E-mail</span>
-          <input type="email" name="email" autocomplete="username" required></label>
-        <button class="btn btn--primary btn--grande" type="submit" data-leitura>Enviar link</button>
-        <button class="login__link" type="button" id="esqueci-voltar" data-leitura>Voltar para o login</button>
-      </form>
-
-      <p class="login__mensagem" id="login-mensagem" role="alert" hidden></p>
+    <div class="ul-login">
+      <aside class="ul-marca">
+        <img class="ul-padrao" src="unita-login/pattern-un.png" alt="" aria-hidden="true">
+        <img class="ul-logo" src="unita-login/logo-unita-white.png" alt="Unità Engenharia">
+        <div class="ul-marca-texto">
+          <p class="ul-sobretitulo">Controladoria</p>
+          <h2>Importação de Pagamentos — ERP UAU</h2>
+          <p>Pagamentos e encargos da folha prontos para importar no ERP UAU.</p>
+        </div>
+      </aside>
+      <section class="ul-acesso">
+        <div class="ul-cartao">
+          <p class="ul-sobretitulo">Unità · Controladoria</p>
+          <h1>Bem-vindo</h1>
+          <p class="ul-subtitulo">Entre com a sua conta corporativa para acessar a ferramenta.</p>
+          <div class="ul-aviso" id="login-mensagem" role="alert" hidden></div>
+          <div class="ul-conteudo">
+            <a class="ul-botao" href="/api/auth/microsoft/start" id="login-microsoft" data-ul-microsoft data-leitura>
+              <svg class="ul-ms-logo" viewBox="0 0 21 21" aria-hidden="true">
+                <path fill="#f25022" d="M0 0h10v10H0z"/><path fill="#7fba00" d="M11 0h10v10H11z"/>
+                <path fill="#00a4ef" d="M0 11h10v10H0z"/><path fill="#ffb900" d="M11 11h10v10H11z"/>
+              </svg>Entrar com Microsoft 365</a>
+            <p class="ul-nota">Use sua conta corporativa da Unità.</p>
+          </div>
+        </div>
+        <p class="ul-rodape">Unità Engenharia · uso interno</p>
+      </section>
     </div>
   </div>
 
@@ -364,15 +362,15 @@
                 <option value="importador">Importador</option>
                 <option value="admin">Administrador</option>
               </select></label>
-            <button class="btn btn--primary" type="submit">Convidar</button>
+            <button class="btn btn--primary" type="submit">Adicionar</button>
           </form>
-          <p class="muted" id="convite-indisponivel" hidden>Para convidar pelo sistema, falta a variável SUPABASE_SERVICE_ROLE_KEY
-            na Vercel. Enquanto isso, convide em Supabase › Authentication › Users; a pessoa aparece aqui como visualizador.</p>
+          <p class="muted">Cadastre o e-mail da conta Microsoft da Unità da pessoa: ela entra pelo botão "Entrar com
+            Microsoft 365". Quem não está cadastrado (ou está inativo) não entra.</p>
         </section>
       </div>
     </section>
   </template>
 
-  <script src="js/app.js?v=20261111a" type="module"></script>
+  <script src="js/app.js?v=20261130a" type="module"></script>
 </body>
 </html>

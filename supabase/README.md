@@ -57,6 +57,10 @@ Os dois arquivos podem ser rodados de novo sem estragar nada.
 3. **Supabase › SQL Editor**: rodar `20261130000001_login_microsoft.sql`.
 4. Cada pessoa precisa estar em **Parâmetros › Usuários** (ou na tabela `perfis`) com o e-mail da conta Microsoft
    da Unità e **ativa**. Quem não estiver cadastrado vê "Seu usuário ainda não tem acesso".
-5. Anotar o vencimento do segredo do Entra e trocar `ENTRA_CLIENT_SECRET` antes dele, senão ninguém entra.
-6. Depois de todos entrarem pela Microsoft, dá para tirar da Vercel `SUPABASE_URL`, `SUPABASE_ANON_KEY` e
+5. **Iframe do portal:** o login abre numa janela pop-up (a Microsoft não abre dentro de iframe). O `<iframe>` do
+   portal precisa permitir pop-ups: se tiver o atributo `sandbox`, incluir `allow-popups`,
+   `allow-popups-to-escape-sandbox`, `allow-scripts`, `allow-same-origin` e `allow-downloads` (extrações). O
+   navegador também não pode bloquear pop-ups do endereço do sistema.
+6. Anotar o vencimento do segredo do Entra e trocar `ENTRA_CLIENT_SECRET` antes dele, senão ninguém entra.
+7. Depois de todos entrarem pela Microsoft, dá para tirar da Vercel `SUPABASE_URL`, `SUPABASE_ANON_KEY` e
    `SUPABASE_SERVICE_ROLE_KEY`, e desligar em Supabase › Authentication o hook `perfil_no_token`.

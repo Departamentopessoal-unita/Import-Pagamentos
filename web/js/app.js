@@ -165,11 +165,23 @@ function toast(mensagem, erro = false) {
 
 // ---------------------------------------------------------------- login (conta Microsoft)
 // No computador local o servidor diz que o login está desligado e nada disto aparece. Na versão publicada, quem
-// cuida do login é o servidor: a sessão é um cookie HttpOnly (o navegador não guarda token nenhum) e o servidor
-// confere o papel a cada chamada. Toda chamada leva o cabeçalho X-Requested-With (proteção contra CSRF).
-const auth = { ativo: false, usuario: null };
+// cuida do login é o servidor e ele confere o papel a cada chamada. O sistema roda dentro de um iframe no portal:
+// o login abre numa janela pop-up, que devolve a sessão assinada pelo postMessage. Como dentro do iframe o cookie
+// costuma ser bloqueado (cookie de terceiros), a sessão fica nesta aba (sessionStorage) e vai no cabeçalho
+// Authorization; aberto direto no navegador, o cookie HttpOnly também vale. Toda chamada leva X-Requested-With.
+const SESSAO_KEY = "importacao.sessao.microsoft";
+const auth = { ativo: false, usuario: null, sessao: null };
 const CABECALHO_SISTEMA = { "X-Requested-With": "importacao" };
 try { localStorage.removeItem("importacao.sessao"); } catch (_) { /* tokens do login antigo (Supabase) */ }
+try { auth.sessao = sessionStorage.getItem(SESSAO_KEY); } catch (_) { /* sem armazenamento: só o cookie */ }
+
+function guardarSessao(valor) {
+  auth.sessao = valor || null;
+  try { valor ? sessionStorage.setItem(SESSAO_KEY, valor) : sessionStorage.removeItem(SESSAO_KEY); } catch (_) { /* idem */ }
+}
+function cabecalhosDeLogin() {
+  return { ...CABECALHO_SISTEMA, ...(auth.sessao ? { Authorization: `Bearer ${auth.sessao}` } : {}) };
+}
 
 // Barra fina no topo enquanto houver chamada em andamento: a tela nunca fica parada sem sinal de que está carregando.
 let chamadasEmAndamento = 0;
@@ -191,7 +203,7 @@ function pedirRenovacaoUau(valor) {
 async function api(caminho, opcoes = {}) {
   const { semIndicador, ...opcoesFetch } = opcoes;
   opcoes = opcoesFetch;
-  opcoes = { ...opcoes, headers: { ...(opcoes.headers || {}), ...CABECALHO_SISTEMA } };
+  opcoes = { ...opcoes, headers: { ...(opcoes.headers || {}), ...cabecalhosDeLogin() } };
   if (!semIndicador) marcarCarregando(1);
   let resposta;
   try {
@@ -202,6 +214,7 @@ async function api(caminho, opcoes = {}) {
   const renovar = resposta.headers.get("X-Uau-Renovar");
   if (renovar) pedirRenovacaoUau(renovar);
   if (resposta.status === 401 && auth.ativo) {
+    guardarSessao(null);
     mostrarLogin("Sua sessão terminou. Entre de novo.");
     throw new Error("Entre de novo para continuar.");
   }
@@ -3241,6 +3254,23 @@ function travarLiberacao(pagina) {
   if (aviso) aviso.hidden = false;
 }
 
+// Downloads (<a href="/api/...xlsx">) dentro do iframe: o link comum não leva a sessão, então baixa por fetch.
+document.addEventListener("click", async (evento) => {
+  const link = evento.target.closest('a[href^="/api/"]');
+  if (!link || !auth.ativo || !auth.sessao) return;
+  evento.preventDefault();
+  try {
+    const resposta = await fetch(link.getAttribute("href"), { headers: cabecalhosDeLogin() });
+    if (resposta.status === 401) { guardarSessao(null); return mostrarLogin("Sua sessão terminou. Entre de novo."); }
+    if (!resposta.ok) throw new Error((await resposta.json().catch(() => ({}))).detail || `Erro ${resposta.status}`);
+    const nome = (resposta.headers.get("content-disposition") || "").match(/filename\*?=(?:UTF-8'')?"?([^";]+)/i);
+    const url = URL.createObjectURL(await resposta.blob());
+    const a = Object.assign(document.createElement("a"), { href: url, download: nome ? decodeURIComponent(nome[1]) : "extracao.xlsx" });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  } catch (erro) { toast(erro.message, true); }
+});
+
 // ---------------------------------------------------------------- tela de login
 const telaLogin = document.getElementById("tela-login");
 const botaoMicrosoft = document.getElementById("login-microsoft");
@@ -3272,19 +3302,53 @@ async function entrouNoSistema() {
   rotear();
 }
 
-// "Abrindo a Microsoft…" ao clicar; volta ao normal se a pessoa voltar para cá pelo botão Voltar do navegador.
-botaoMicrosoft.addEventListener("click", () => {
-  botaoMicrosoft.setAttribute("aria-disabled", "true");
-  botaoMicrosoft.innerHTML = '<span class="ul-girando"></span>Abrindo a Microsoft…';
+function botaoAguardando(sim) {
+  if (sim) {
+    botaoMicrosoft.setAttribute("aria-disabled", "true");
+    botaoMicrosoft.innerHTML = '<span class="ul-girando"></span>Entrando pela janela da Microsoft…';
+  } else {
+    botaoMicrosoft.removeAttribute("aria-disabled");
+    botaoMicrosoft.innerHTML = textoBotaoMicrosoft;
+  }
+}
+
+// O login abre numa janela pop-up (a Microsoft não abre dentro do iframe do portal). Se o navegador bloquear o
+// pop-up: aberto direto, segue pelo redirecionamento comum; dentro do iframe, pede para liberar os pop-ups.
+let janelaLogin = null;
+botaoMicrosoft.addEventListener("click", (evento) => {
+  evento.preventDefault();
+  if (janelaLogin && !janelaLogin.closed) { janelaLogin.focus(); return; }
+  const largura = 520, altura = 680;
+  const esquerda = Math.max(0, (window.screenX || 0) + ((window.outerWidth || largura) - largura) / 2);
+  const topo = Math.max(0, (window.screenY || 0) + ((window.outerHeight || altura) - altura) / 2);
+  janelaLogin = window.open("/api/auth/microsoft/start?popup=1", "importacao-login-microsoft",
+    `popup=yes,width=${largura},height=${altura},left=${Math.round(esquerda)},top=${Math.round(topo)}`);
+  if (!janelaLogin) {
+    if (window.top === window) { location.href = "/api/auth/microsoft/start"; return; }
+    return mensagemLogin("O navegador bloqueou a janela de login. Permita pop-ups para este site e clique de novo.");
+  }
+  mensagemLogin("");
+  botaoAguardando(true);
+  const vigia = setInterval(() => {  // janela fechada sem concluir: o botão volta ao normal
+    if (!janelaLogin || janelaLogin.closed) { clearInterval(vigia); janelaLogin = null; botaoAguardando(false); }
+  }, 600);
 });
-window.addEventListener("pageshow", () => {
-  botaoMicrosoft.removeAttribute("aria-disabled");
-  botaoMicrosoft.innerHTML = textoBotaoMicrosoft;
+window.addEventListener("pageshow", () => botaoAguardando(false));
+
+// Resultado do pop-up: só vale mensagem da própria origem do sistema.
+window.addEventListener("message", async (evento) => {
+  if (evento.origin !== location.origin || evento.data?.tipo !== "importacao-login") return;
+  botaoAguardando(false);
+  if (evento.data.erro) return mostrarLogin(evento.data.erro);
+  if (!evento.data.sessao) return;
+  guardarSessao(evento.data.sessao);
+  try { await entrouNoSistema(); } catch (falha) { if (!telaLogin.hidden) return; mostrarLogin(falha.message); }
 });
 
 document.getElementById("usuario-sair").addEventListener("click", async () => {
   if (temAlteracoes() && !window.confirm("Há alterações não gravadas nesta tela. Sair mesmo assim?")) return;
   await fetch("/api/auth/logout", { method: "POST", headers: CABECALHO_SISTEMA }).catch(() => {});
+  guardarSessao(null);
   auth.usuario = null;
   app.innerHTML = "";
   document.getElementById("usuario").hidden = true;
@@ -3312,8 +3376,8 @@ async function iniciarSistema() {
   const erro = erroDoEndereco();
   if (erro) return mostrarLogin(erro);
   // Já tem sessão (cookie)? Confere sem mostrar "sessão terminou" a quem só está abrindo o sistema.
-  const sessao = await fetch("/api/eu").catch(() => null);
-  if (!sessao || sessao.status === 401) return mostrarLogin();
+  const sessao = await fetch("/api/eu", { headers: cabecalhosDeLogin() }).catch(() => null);
+  if (!sessao || sessao.status === 401) { guardarSessao(null); return mostrarLogin(); }
   try { await entrouNoSistema(); } catch (falha) { if (!telaLogin.hidden) return; mostrarLogin(falha.message); }
 }
 

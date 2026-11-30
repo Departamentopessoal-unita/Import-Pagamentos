@@ -8,6 +8,11 @@ Adaptação em Python do "Kit - Login Microsoft" (trilha A, servidor próprio), 
   3. POST /api/auth/logout              → apaga o cookie
 O navegador nunca recebe token da Microsoft, e o Supabase é só o banco: o login não depende dele.
 
+Pop-up (o sistema roda dentro de um iframe no portal): a Microsoft não abre dentro de iframe, então a tela abre o
+login numa janela pop-up (/start?popup=1). No retorno, a janela devolve a sessão à tela pelo postMessage (só para a
+origem do APP_URL) e fecha. Dentro do iframe o cookie costuma ser bloqueado (cookie de terceiros), por isso a tela
+manda a sessão no cabeçalho Authorization: Bearer; aberto direto no navegador, o cookie também vale.
+
 - No computador local, sem ENTRA_CLIENT_ID, o login fica desligado e tudo é liberado, como sempre.
 - Na Vercel o login está sempre ligado; faltando variável, ninguém entra (a tela diz o que falta).
 - O perfil é relido do banco a cada 60 s no máximo: mudar o papel ou desativar alguém vale em até um minuto
@@ -131,8 +136,13 @@ def _cookie(nome: str, valor: str, segundos: int) -> str:
             + ("; Secure" if _cookie_seguro() else ""))
 
 
-def cookie_sessao(id_usuario: str) -> str:
-    return _cookie(COOKIE_SESSAO, _assinar("s", id_usuario, HORAS_SESSAO * 3600), HORAS_SESSAO * 3600)
+def valor_sessao(id_usuario: str) -> str:
+    """Sessão assinada (vai no cookie e, no pop-up, para a tela usar no cabeçalho Authorization)."""
+    return _assinar("s", id_usuario, HORAS_SESSAO * 3600)
+
+
+def cookie_sessao(id_usuario: str, valor: Optional[str] = None) -> str:
+    return _cookie(COOKIE_SESSAO, valor or valor_sessao(id_usuario), HORAS_SESSAO * 3600)
 
 
 def cookie_sair() -> str:
@@ -145,12 +155,12 @@ def cookie_oidc_apagado() -> str:
 
 # ----------------------------------------------------------------------------- login Microsoft
 
-def inicio() -> Tuple[str, str]:
+def inicio(popup: bool = False) -> Tuple[str, str]:
     """Passo 1: (endereço da Microsoft, cookie do state). Levanta LoginRecusado se faltar configuração."""
     falta = faltando()
     if falta:
         raise LoginRecusado("Login Microsoft não configurado: falta " + ", ".join(falta) + ".")
-    nonce = secrets.token_urlsafe(16)
+    nonce = ("p." if popup else "") + secrets.token_urlsafe(16)  # "p." = login aberto em pop-up
     state = _assinar("o", nonce, 600)
     parametros = urllib.parse.urlencode({
         "client_id": config.ENTRA_CLIENT_ID, "response_type": "code", "redirect_uri": _url_retorno(),
@@ -159,6 +169,37 @@ def inicio() -> Tuple[str, str]:
         "prompt": "select_account",
     })
     return f"{_base_microsoft()}/authorize?{parametros}", _cookie(COOKIE_OIDC, state, 600)
+
+
+def em_popup(parametros: Dict[str, str]) -> bool:
+    """O login foi aberto em pop-up? (marcado no state assinado; vale também na volta com erro)."""
+    nonce = _conferir(parametros.get("state"), "o")
+    return bool(nonce and nonce.startswith("p."))
+
+
+def _json_no_script(valor: Any) -> str:
+    return json.dumps(valor, ensure_ascii=False).replace("<", "\\u003c")
+
+
+def pagina_popup(dados: Dict[str, Any]) -> str:
+    """Página que o pop-up mostra na volta: entrega o resultado à tela (só na origem do sistema) e fecha."""
+    origem = urllib.parse.urlsplit(config.APP_URL)
+    alvo = f"{origem.scheme}://{origem.netloc}" if origem.netloc else ""
+    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Entrando…</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family:Inter,system-ui,sans-serif;color:#3d3937;padding:32px;text-align:center">
+<p id="msg">Entrando no sistema…</p>
+<script>
+  const dados = {_json_no_script({"tipo": "importacao-login", **dados})};
+  const alvo = {_json_no_script(alvo)} || location.origin;
+  if (window.opener && !window.opener.closed) {{
+    window.opener.postMessage(dados, alvo);
+    window.close();
+  }} else {{
+    document.getElementById("msg").textContent = dados.erro
+      || "Login feito. Feche esta janela e clique de novo em Entrar com Microsoft 365 no sistema.";
+  }}
+</script></body></html>"""
 
 
 def _trocar_codigo(codigo: str) -> Dict[str, Any]:
@@ -252,11 +293,14 @@ def usuario_da_sessao(id_usuario: str) -> Optional[Dict[str, Any]]:
 
 
 def autorizar(metodo: str, caminho: str, cabecalho_cookie: Optional[str],
-              cabecalho_csrf: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Confere a chamada. Devolve o usuário (None com o login desligado). Levanta SemAcesso (401/403)."""
+              cabecalho_csrf: Optional[str] = None, cabecalho_authorization: Optional[str] = None
+              ) -> Optional[Dict[str, Any]]:
+    """Confere a chamada. Devolve o usuário (None com o login desligado). Levanta SemAcesso (401/403).
+    A sessão vem no cabeçalho Authorization (tela dentro do iframe) ou no cookie (tela aberta direto)."""
     if not ativo() or not caminho.startswith("/api/") or caminho in ROTAS_PUBLICAS:
         return None
-    id_usuario = _conferir(ler_cookie(cabecalho_cookie, COOKIE_SESSAO), "s")
+    portador = (cabecalho_authorization or "").removeprefix("Bearer ").strip()
+    id_usuario = _conferir(portador or ler_cookie(cabecalho_cookie, COOKIE_SESSAO), "s")
     if not id_usuario:
         raise SemAcesso(401, "Entre com a sua conta Microsoft.")
     usuario = usuario_da_sessao(id_usuario)

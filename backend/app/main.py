@@ -1047,10 +1047,10 @@ def planejamento_obras_uau(obras: str) -> Dict[str, Any]:
 
 
 @app.get("/api/uau/obras")
-def obras_uau() -> List[Dict[str, Any]]:
+def obras_uau(atualizar: str = "") -> List[Dict[str, Any]]:
     """Obras ativas de todas as empresas numa chamada só (a tela separa por Empresa_obr). Antes era uma chamada
-    por empresa, e na Vercel cada chamada pode abrir uma instância nova."""
-    return uau.todas_as_obras()
+    por empresa, e na Vercel cada chamada pode abrir uma instância nova. atualizar=1 lê de novo na UAU."""
+    return uau.todas_as_obras(atualizar == "1")
 
 
 @app.get("/api/uau/renovar")

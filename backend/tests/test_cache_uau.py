@@ -246,3 +246,23 @@ def test_rotas_cabecalho_de_renovacao_e_compressao():
         assert cliente.get("/api/uau/consultas/empresas").json()[0]["Codigo_emp"] == 2
         assert cliente.get("/api/uau/obras").status_code == 200
     _limpar()
+
+
+def test_obras_com_atualizar_le_de_novo_na_uau():
+    """Ao abrir o sistema a tela pede empresas e obras com atualizar=1: empresa/obra nova no ERP aparece logo."""
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    _limpar()
+    versao = {"n": 1}
+
+    def chamar(rota, corpo):
+        return [{"Empresa_obr": str(e), "Cod_obr": f"OB{e}"} for e in range(1, versao["n"] + 1)]
+
+    with _trocar(uau, chamar=chamar):
+        cliente = TestClient(app)
+        assert len(cliente.get("/api/uau/obras").json()) == 1
+        versao["n"] = 2  # obra/empresa nova cadastrada no ERP
+        assert len(cliente.get("/api/uau/obras").json()) == 1  # guardado
+        assert len(cliente.get("/api/uau/obras", params={"atualizar": "1"}).json()) == 2
+        assert len(cliente.get("/api/uau/obras").json()) == 2
+    _limpar()

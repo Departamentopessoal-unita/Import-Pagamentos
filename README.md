@@ -180,6 +180,12 @@ A aba **Informações ERP** lê dados direto da UAU pela API. Somente consulta: 
 - **Estrutura de Planejamento:** retirada do sistema por enquanto (consultar todas as obras deixava o sistema pesado). Referência para quando voltar: `Planejamento/ConsultarSaldoSIPlanejada` exige Empresa, Obra, Produto e Contrato; produto e contrato de cada obra podem ser lidos em `Planejamento/ConsultarServicoPlanejamentoPorObra` (campos `Prod_plt` e `Contrato_plt`).
 - **Testes offline:** `python -m backend.tests.test_uau`.
 
+## Empresas e obras novas da UAU (03/12/2026)
+
+- **Ao abrir o sistema,** empresas e obras são lidas de novo na UAU em segundo plano (`/api/uau/consultas/empresas?atualizar=1` e `/api/uau/obras?atualizar=1`). A tela não espera: ela fica pronta na hora com o que já estava guardado.
+- **Se vier empresa nova,** aparece um aviso com o código e o nome. A tela de Preenchimentos aberta é montada de novo, se não houver alteração por gravar.
+- **O botão "Atualizar dados da UAU"** agora aparece também nas abas Empresa, Obra e Guias de encargos.
+
 ## Admitidos do benefício em Colaboradores e troca de empresa (03/12/2026)
 
 **Admitidos do benefício admissional:**

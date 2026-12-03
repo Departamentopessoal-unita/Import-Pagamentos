@@ -296,7 +296,8 @@ async function rotear() {
 
 // "Atualizar dados da UAU": o sistema guarda por um tempo o que lê da UAU (planejamento das obras até 2 h, obras,
 // pessoas). Depois de cadastrar algo no ERP (ex.: um vínculo no planejamento), este botão faz o sistema ler de novo.
-const TELAS_COM_UAU = { importacao: null, validacoes: null, preenchimentos: ["cargos", "colaboradores", "beneficios"] };
+const TELAS_COM_UAU = { importacao: null, validacoes: null,
+  preenchimentos: ["empresas", "obras", "cargos", "colaboradores", "beneficios", "guias"] };
 
 function inserirBarraUau(nome, sub) {
   if (!(nome in TELAS_COM_UAU) || (TELAS_COM_UAU[nome] && !TELAS_COM_UAU[nome].includes(sub))) return;
@@ -2165,6 +2166,31 @@ function esquecerUauNaTela() {
   planejamentosObra.clear();
 }
 
+// Ao abrir o sistema, empresas e obras são lidas de novo na UAU em segundo plano (a tela não espera): uma empresa
+// ou obra cadastrada no ERP aparece sem precisar de "Atualizar dados da UAU". Chegando empresa nova, a tela de
+// Preenchimentos aberta é montada de novo (se não houver alteração por gravar).
+async function atualizarCadastrosUauAoAbrir() {
+  const empresasAntes = listasUau.get("/api/uau/consultas/empresas")?.pedido.catch(() => null);
+  const pedirNovo = (caminho, novo) => {
+    const pedido = api(novo, { semIndicador: true });
+    pedido.then(() => listasUau.set(caminho, { pedido, em: Date.now() })).catch(() => {});
+    return pedido;
+  };
+  try {
+    const [antes, empresas] = await Promise.all([
+      empresasAntes || api("/api/uau/consultas/empresas", { semIndicador: true }).catch(() => null),
+      pedirNovo("/api/uau/consultas/empresas", "/api/uau/consultas/empresas?atualizar=1"),
+      pedirNovo("/api/uau/obras", "/api/uau/obras?atualizar=1"),
+    ]);
+    const conhecidas = new Set((antes || []).map((e) => Number(e.Codigo_emp)));
+    const novas = antes ? empresas.filter((e) => !conhecidas.has(Number(e.Codigo_emp))) : [];
+    if (!novas.length) return;
+    toast(`${novas.length} empresa(s) nova(s) da UAU: ${novas.slice(0, 3).map((e) => `${e.Codigo_emp} – ${e.Desc_emp}`).join(", ")}`
+      + (novas.length > 3 ? "…" : ""));
+    if (location.hash.startsWith("#/preenchimentos") && !temAlteracoes()) rotear();
+  } catch (_) { /* UAU fora: vale o que já estava guardado */ }
+}
+
 // Nomes da UAU (empresas ativas e obras de cada empresa), para mostrar a descrição ao lado dos códigos.
 async function nomesUau(empresas) {
   const nomesEmpresa = new Map();
@@ -3371,6 +3397,7 @@ async function entrouNoSistema() {
     location.hash = auth.usuario.papel === "visualizador" ? "#/historico" : "#/arquivos";
   }
   rotear();
+  atualizarCadastrosUauAoAbrir();
 }
 
 function botaoAguardando(sim) {
@@ -3442,7 +3469,9 @@ async function iniciarSistema() {
     auth.usuario = null;
     aplicarPapel();
     if (!location.hash) location.hash = "#/arquivos";
-    return rotear();
+    rotear();
+    atualizarCadastrosUauAoAbrir();
+    return;
   }
   const erro = erroDoEndereco();
   if (erro) return mostrarLogin(erro);

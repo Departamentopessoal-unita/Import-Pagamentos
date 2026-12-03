@@ -180,6 +180,19 @@ A aba **Informações ERP** lê dados direto da UAU pela API. Somente consulta: 
 - **Estrutura de Planejamento:** retirada do sistema por enquanto (consultar todas as obras deixava o sistema pesado). Referência para quando voltar: `Planejamento/ConsultarSaldoSIPlanejada` exige Empresa, Obra, Produto e Contrato; produto e contrato de cada obra podem ser lidos em `Planejamento/ConsultarServicoPlanejamentoPorObra` (campos `Prod_plt` e `Contrato_plt`).
 - **Testes offline:** `python -m backend.tests.test_uau`.
 
+## Admitidos do benefício em Colaboradores e troca de empresa (03/12/2026)
+
+**Admitidos do benefício admissional:**
+- **Entram como linhas novas.** Cada pessoa (nome e CPF) da última planilha de benefício que ainda não está em Preenchimentos › Colaboradores aparece com o selo **Benefício**.
+- **Empresa e obra vêm preenchidas** pelo par empresa + obra da planilha, quando ele já está ligado à UAU na aba Benefícios. Obra da planilha sem cadastro aparece na linha, com o atalho "ligar em Benefícios".
+- **O cadastro vale para os salários seguintes.** Escolhendo o vínculo, empresa, obra e vínculo ficam gravados como "fora do Empregados" e valem para as importações de salário. Quando a pessoa passar a constar no Empregados, vale o DE/PARA normal.
+- **O lançamento do benefício em si não muda.** Continua no vínculo de benefícios da obra (aba Benefícios).
+
+**Troca manual de empresa e obra:**
+- **O "alterar" troca também a empresa.** Escolhe-se uma empresa ativa na UAU e depois uma obra dela; a troca é gravada ao escolher a obra.
+- **Sinalização:** o selo passa a "Empresa e obra alteradas manualmente". A linha mostra a empresa e a obra da contabilidade, e o "voltar à da contabilidade" desfaz.
+- **Na IMPORTAÇÃO,** o aviso OBRA_MANUAL mostra a empresa e a obra novas e as originais.
+
 ## Leitura do PDF da Miraus e obra alterada manualmente (17/11/2026)
 
 **PDF da Miraus ("Nenhum colaborador encontrado no PDF"):**

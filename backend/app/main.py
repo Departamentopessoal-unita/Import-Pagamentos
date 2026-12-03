@@ -605,18 +605,23 @@ class ObraManual(BaseModel):
     obra_erp: str = Field(min_length=1)
     insumo: Optional[str] = None
     obra_contabilidade: Optional[str] = None
+    empresa_contabilidade: Optional[int] = None
 
 
 @app.post("/api/depara/colaboradores/obra-manual")
 def obra_manual_colaborador(item: ObraManual) -> Dict[str, Any]:
-    """Troca manual da obra de um colaborador (no lugar da obra da contabilidade). Obra e vínculo são conferidos na
-    UAU; sem vínculo escolhido, vale o do DE/PARA de Cargo da nova obra."""
+    """Troca manual da empresa e da obra de um colaborador (no lugar das da contabilidade). Empresa, obra e vínculo
+    são conferidos na UAU; sem vínculo escolhido, vale o do DE/PARA de Cargo da nova obra."""
     chave = _chave_exclusao_valida(item.chave)
     if chave.endswith("|avulso") or int(chave.split("|")[1] or 0) >= MARKA_BASE_EMPRESA:
         raise HTTPException(status_code=400, detail="Para este colaborador a obra já é escolhida nesta aba.")
+    try:
+        uau.validar_empresa_ativa(item.empresa_erp)
+    except uau.ConsultaInvalida as erro:
+        raise HTTPException(status_code=400, detail=str(erro))
     obra, insumo = _obra_e_vinculo_na_uau(item.empresa_erp, item.obra_erp, item.insumo)
     db.salvar_obra_manual(chave, chave.split("|")[0], item.empresa_erp, obra, insumo,
-                          (item.obra_contabilidade or "").strip() or None)
+                          (item.obra_contabilidade or "").strip() or None, item.empresa_contabilidade)
     return {"ok": True, "obra_erp": obra, "insumo": insumo}
 
 

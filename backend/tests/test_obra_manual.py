@@ -71,3 +71,59 @@ def test_rota_confere_na_uau_e_recusa_marka():
                             json={"chave": f"{CPF_A}|90193", "empresa_erp": 45, "obra_erp": "X"}).status_code == 400
         assert cliente.post("/api/depara/colaboradores/obra-manual/remover", json={"chave": f"{CPF_A}|1"}).status_code == 200
         assert cliente.post("/api/depara/colaboradores/obra-manual/remover", json={"chave": f"{CPF_A}|1"}).status_code == 404
+
+
+def test_troca_de_empresa_e_obra():
+    with banco_vazio():
+        db.salvar_depara_empresa(1, 9)
+        db.salvar_depara_obra(1, "Obra Alfa", "OB01")
+        db.salvar_depara_cargo(57, "Pedreiro", "OB57", "IP057")
+        db.salvar_lote("L1", {"tipo": "salario", "empregados": [_empregado(CPF_A, "Ana Teste")]})
+        db.salvar_obra_manual(f"{CPF_A}|1", CPF_A, 57, "OB57", None, "OB01", 9)
+        c = db.relacao_colaboradores()["colaboradores"][0]
+        assert (c["empresa_erp"], c["obra_erp"], c["insumo"]) == (57, "OB57", "IP057")
+        assert (c["empresa_contabilidade"], c["obra_contabilidade"]) == (9, "OB01")
+    origem = _origem(_empregado(CPF_A, "Ana Teste"))
+    manual = {f"{CPF_A}|1": {"empresa_erp": 57, "obra_erp": "OB57", "insumo": "IP057",
+                             "obra_contabilidade": "OB01", "empresa_contabilidade": 9}}
+    r = processar(origem, {"pessoas": {}, "obras": {}, "classificacoes": {}}, _depara(manual), PARAMS)
+    assert (_linha(r, CPF_A)["EMPRESA"], _linha(r, CPF_A)["OBRA"]) == (57, "OB57")
+    assert "57 / OB57" in next(p["mensagem"] for p in r["pendencias"] if p["codigo"] == "OBRA_MANUAL")
+
+
+def test_rota_recusa_empresa_inativa():
+    from fastapi.testclient import TestClient
+    from backend.app import uau
+
+    def inativa(empresa):
+        raise uau.ConsultaInvalida(f"A empresa {empresa} não está entre as empresas ativas da UAU.")
+    with banco_vazio(), _trocar(uau, validar_empresa_ativa=inativa):
+        r = TestClient(main.app).post("/api/depara/colaboradores/obra-manual",
+                                      json={"chave": f"{CPF_A}|1", "empresa_erp": 999, "obra_erp": "X"})
+        assert r.status_code == 400 and db.obras_manuais() == {}
+
+
+def test_admitidos_do_beneficio_viram_linhas_de_colaboradores():
+    with banco_vazio():
+        db.salvar_lote("L1", {"tipo": "salario", "empregados": [_empregado(CPF_A, "Ana Teste")]})
+        db.salvar_destino_beneficio("EMPRESA X", "OBRA LIGADA", 8, "P020H")
+        db.salvar_lote("B1", {"tipo": "beneficio", "empregados": [], "beneficios": [
+            {"cpf": CPF_A, "nome": "Ana Teste", "empresa_planilha": "EMPRESA X", "obra_planilha": "OBRA LIGADA",
+             "funcao": "PEDREIRO", "valor": 100.0},  # já na lista: não repete
+            {"cpf": CPF_B, "nome": "Bruno Teste", "empresa_planilha": "EMPRESA X", "obra_planilha": "OBRA LIGADA",
+             "funcao": "SERVENTE", "valor": 100.0},
+            {"cpf": "00000000434", "nome": "Carla Teste", "empresa_planilha": "EMPRESA X", "obra_planilha": "OBRA NOVA",
+             "funcao": "SERVENTE", "valor": 100.0}]})
+        por_cpf = {}
+        for c in db.relacao_colaboradores()["colaboradores"]:
+            assert c["cpf"] not in por_cpf  # ninguém repetido
+            por_cpf[c["cpf"]] = c
+        bruno, carla = por_cpf[CPF_B], por_cpf["00000000434"]
+        assert bruno["beneficio"] and bruno["avulso"] and not bruno["cadastrado"]
+        assert (bruno["empresa_erp"], bruno["obra_erp"], bruno["nome"]) == (8, "P020H", "Bruno Teste")
+        assert carla["obra_sem_cadastro"] and carla["obra_erp"] is None and carla["obra_planilha"] == "OBRA NOVA"
+        assert not por_cpf[CPF_A].get("beneficio")
+        # Cadastrado na aba (empresa, obra e vínculo): vale o cadastro.
+        db.salvar_avulso(CPF_B, "Bruno Teste", 57, "OB57", "IP057")
+        bruno = next(c for c in db.relacao_colaboradores()["colaboradores"] if c["cpf"] == CPF_B)
+        assert (bruno["empresa_erp"], bruno["obra_erp"], bruno["insumo"], bruno["cadastrado"]) == (57, "OB57", "IP057", True)

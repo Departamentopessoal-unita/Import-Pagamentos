@@ -264,7 +264,8 @@ def processar(origem: Dict[str, Any], cadastros: Dict[str, Any], depara: Dict[st
             insumo = manual.get("insumo") or (destino_cargo or {}).get("insumo")
             pendencias.append(_pendencia(
                 AVISO, "OBRA_MANUAL",
-                f"Obra alterada manualmente para {obra_erp} na aba Colaboradores (contabilidade: "
+                f"Empresa/obra alterada manualmente para {empresa_erp} / {obra_erp} na aba Colaboradores "
+                f"(contabilidade: {manual.get('empresa_contabilidade') or '—'} / "
                 f"{manual.get('obra_contabilidade') or 'sem obra'}).", cpf, nome))
             if not insumo:
                 pendencias.append(_pendencia(

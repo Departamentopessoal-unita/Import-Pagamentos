@@ -2514,9 +2514,9 @@ async function tabelaColaboradores(conteudo, estado = {}) {
   const precarga = precarregarPlanejamentos(obras.map((chave) => chave.split("|")));
   const { nomesEmpresa, nomeObra, obrasPorEmpresa } = await nomesUau(empresasErp);
   if (!valeAinda()) return;
-  const manual = (p) => p.marka || p.avulso || p.obra_manual; // obra e vínculo escolhidos nesta aba
-  // Troca manual da obra (nossa contabilidade e Miraus): no lugar da obra que vem da contabilidade pelo DE/PARA.
-  const podeAlterarObra = (p) => !p.marka && !p.avulso && p.empresa_erp != null;
+  const manual = (p) => p.marka || p.avulso || p.obra_manual; // vínculo escolhido nesta aba
+  // Troca manual da empresa e da obra (nossa contabilidade e Miraus): no lugar das que vêm da contabilidade.
+  const podeAlterarObra = (p) => !p.marka && !p.avulso;
 
   // Opções de item de uma pessoa: linhas do planejamento do vínculo na obra, sem repetir item + serviço.
   const opcoesDe = (plano, insumo) => {
@@ -2540,32 +2540,37 @@ async function tabelaColaboradores(conteudo, estado = {}) {
   const celulaEmpresa = (p, i) => (!p.avulso ? codigoENome(p.empresa_erp, nomesEmpresa.get(Number(p.empresa_erp)))
     : `${campoManual("empresa", i, p, p.empresa_erp, "Empresa…", "Empresa")}${p.empresa_erp != null
       ? `<br><span class="muted">${esc(nomesEmpresa.get(Number(p.empresa_erp)) ?? "")}</span>` : ""}`);
-  const celulaObra = (p, i) => (!manual(p) ? `${codigoENome(p.obra_erp, nomeObra(p.empresa_erp, p.obra_erp))}${podeAlterarObra(p)
+  const contabilidadeDe = (p) => `${p.empresa_contabilidade != null && Number(p.empresa_contabilidade) !== Number(p.empresa_erp)
+    ? `empresa <b>${esc(p.empresa_contabilidade)}</b> · ` : ""}${p.obra_contabilidade ? `obra <b>${esc(p.obra_contabilidade)}</b>` : "sem obra"}`;
+  const celulaObra = (p, i) => (!(p.marka || p.avulso)
+    ? `${codigoENome(p.obra_erp, nomeObra(p.empresa_erp, p.obra_erp))}${podeAlterarObra(p)
       ? ` <button type="button" class="link link--acao" data-alterar-obra="${i}"
-          title="Trocar a obra deste colaborador manualmente (no lugar da obra da contabilidade)">alterar</button>` : ""}`
+          title="Trocar a empresa e a obra deste colaborador manualmente (no lugar das da contabilidade)">alterar</button>` : ""}${p.obra_manual
+      ? `<span class="obra-contabilidade">Contabilidade: ${contabilidadeDe(p)}
+          <button type="button" class="link link--acao" data-obra-contabilidade="${i}"
+            title="Desfaz a troca manual: volta à empresa e à obra que vêm da contabilidade">voltar à da contabilidade</button></span>` : ""}`
     : p.empresa_erp == null ? `<span class="muted">escolha a empresa</span>`
       : `${campoManual("obra", i, p, p.obra_erp, "Obra…", "Obra")}${p.obra_erp
-        ? `<br><span class="muted">${esc(nomeObra(p.empresa_erp, p.obra_erp) ?? "")}</span>` : ""}${p.obra_manual
-        ? `<span class="obra-contabilidade">Contabilidade: ${p.obra_contabilidade ? `<b>${esc(p.obra_contabilidade)}</b>` : "sem obra"}
-            <button type="button" class="link link--acao" data-obra-contabilidade="${i}"
-              title="Desfaz a troca manual: volta à obra que vem da contabilidade">voltar à da contabilidade</button></span>` : ""}`);
+        ? `<br><span class="muted">${esc(nomeObra(p.empresa_erp, p.obra_erp) ?? "")}</span>` : ""}`)
+    + (p.obra_sem_cadastro ? `<span class="obra-contabilidade">Planilha de benefício: <b>${esc(p.obra_planilha || "")}</b>, sem cadastro na UAU ·
+        <a class="link" href="#/preenchimentos/beneficios">ligar em Benefícios</a></span>` : "");
   const celulaVinculo = (p, i) => (!manual(p) ? esc(p.insumo ?? "—")
     : p.obra_erp ? campoManual("vinculo", i, p, p.insumo, "Vínculo…", "Vínculo de planejamento")
       : `<span class="muted">escolha a obra</span>`);
   const selos = (p) => [
-    p.beneficio && `<span class="selo selo--info" title="Da última planilha de benefício admissional">Benefício</span>`,
+    p.beneficio && `<span class="selo selo--info" title="${esc(`Admitido na última planilha de benefício admissional${p.obra_planilha ? ` (${p.empresa_planilha || ""} · ${p.obra_planilha})` : ""}. Empresa, obra e vínculo ficam gravados para as próximas importações.`)}">Benefício</span>`,
     p.marka && `<span class="selo selo--info" title="Do último Extrato Mensal da Contabilidade Marka: obra e vínculo são definidos aqui">Marka</span>`,
     p.miraus && `<span class="selo selo--info" title="Do último Líquido da Folha da Contabilidade Miraus: empresa 43, obra P021C; vínculo pela função na aba Cargo">Miraus</span>`,
-    p.avulso && `<span class="selo selo--info" title="Não consta no arquivo de Empregados: empresa, obra e vínculo são definidos aqui, uma única vez">Fora do Empregados</span>`,
+    p.avulso && !p.beneficio && `<span class="selo selo--info" title="Não consta no arquivo de Empregados: empresa, obra e vínculo são definidos aqui, uma única vez">Fora do Empregados</span>`,
     p.avulso && p.cadastrado && `<button type="button" class="link link--remover" data-remover-avulso="${esc(p.cpf)}"
       title="Apaga empresa, obra e vínculo gravados para este CPF">remover</button>`,
     p.voltou && `<span class="selo selo--aviso" title="Estava excluído desta lista e voltou a ter pagamento num envio feito depois da exclusão">Voltou a receber</span>`,
-    p.obra_manual && `<span class="selo selo--manual" title="${esc(`Obra trocada nesta aba: ${p.obra_erp} (contabilidade: ${p.obra_contabilidade || "sem obra"})${p.alterado_em ? ` · em ${dataBr(p.alterado_em)}` : ""}`)}">Obra alterada manualmente</span>`,
+    p.obra_manual && `<span class="selo selo--manual" title="${esc(`Trocado nesta aba: empresa ${p.empresa_erp} / obra ${p.obra_erp} (contabilidade: empresa ${p.empresa_contabilidade ?? "—"} / obra ${p.obra_contabilidade || "sem obra"})${p.alterado_em ? ` · em ${dataBr(p.alterado_em)}` : ""}`)}">${p.empresa_contabilidade != null && Number(p.empresa_contabilidade) !== Number(p.empresa_erp) ? "Empresa e obra alteradas manualmente" : "Obra alterada manualmente"}</span>`,
   ].filter(Boolean).join(" ");
   // Situação na folha (ex.: Demitido, Afastado): ajuda a achar quem saiu da empresa para excluir da lista.
   const situacaoFolha = (p) => {
     const s = String(p.situacao_folha || "").trim();
-    return s && !/^(trabalhando|ativo|fora do empregados)$/i.test(s) ? ` · <span class="texto-situacao-folha">${esc(s)}</span>` : "";
+    return s && !/^(trabalhando|ativo|fora do empregados|admitido \(benefício\))$/i.test(s) ? ` · <span class="texto-situacao-folha">${esc(s)}</span>` : "";
   };
   const excluidos = dados.excluidos || [];
   const listaExcluidos = !excluidos.length ? "" : `
@@ -2697,7 +2702,8 @@ async function tabelaColaboradores(conteudo, estado = {}) {
         // Troca manual da obra: vínculo escolhido aqui ou, sem ele, o do DE/PARA de Cargo da nova obra.
         const r = await api("/api/depara/colaboradores/obra-manual", { method: "POST", headers: JSON_HEADERS,
           body: JSON.stringify({ chave: p.chave, empresa_erp: Number(p.empresa_erp), obra_erp: corpo.obra_erp,
-            insumo: corpo.insumo ?? null, obra_contabilidade: p.obra_manual ? p.obra_contabilidade : p.obra_erp }) });
+            insumo: corpo.insumo ?? null, obra_contabilidade: p.obra_manual ? p.obra_contabilidade : p.obra_erp,
+            empresa_contabilidade: p.obra_manual ? p.empresa_contabilidade : p.empresa_erp }) });
         toast(corpo.insumo ? `Vínculo ${corpo.insumo} gravado para ${p.nome}.`
           : `Obra ${r.obra_erp} gravada para ${p.nome} (alteração manual).${r.insumo
             ? ` Vínculo ${r.insumo} pelo DE/PARA de Cargo.` : " Agora escolha o vínculo."}`);
@@ -2731,16 +2737,48 @@ async function tabelaColaboradores(conteudo, estado = {}) {
     aoEscolher: (o) => { if (o.Cod_obr !== p.obra_erp) salvarDestino(p, comEmpresa(p, { obra_erp: o.Cod_obr }), campo, p.obra_erp); },
   });
   conteudo.querySelectorAll("[data-obra-manual]").forEach((campo) => ligarCampoObra(campo, pessoas[Number(campo.dataset.obraManual)]));
-  // "alterar": a obra da contabilidade vira um campo para escolher outra obra da mesma empresa na UAU.
+  // "alterar": empresa e obra viram campos. Escolhe-se a empresa (ativa na UAU) e depois uma obra dela; ao escolher a
+  // obra, a troca é gravada. Trocar a empresa limpa a obra.
   conteudo.querySelectorAll("[data-alterar-obra]").forEach((botao) => botao.addEventListener("click", () => {
     const i = Number(botao.dataset.alterarObra);
     const p = pessoas[i];
-    const celula = botao.closest(".col-local__obra");
-    celula.innerHTML = `${campoManual("obra", i, p, p.obra_erp, "Obra…", "Obra")}
-      <span class="obra-contabilidade">Escolha a nova obra da empresa ${esc(p.empresa_erp)}. Contabilidade: <b>${esc(p.obra_erp ?? "sem obra")}</b></span>`;
-    const campo = celula.querySelector("input");
-    ligarCampoObra(campo, p);
-    campo.focus();
+    const local = botao.closest(".col-local");
+    let empresa = p.empresa_erp != null ? Number(p.empresa_erp) : null;
+    local.innerHTML = `<div class="edicao-local">
+        <label>Empresa ${campoManual("empresa-alt", i, p, empresa ?? "", "Empresa…", "Nova empresa")}</label>
+        <label>Obra <span data-obra-alt></span></label>
+        <span class="obra-contabilidade">Contabilidade: ${p.obra_manual ? contabilidadeDe(p)
+          : `empresa <b>${esc(p.empresa_erp ?? "—")}</b> · obra <b>${esc(p.obra_erp ?? "sem obra")}</b>`}
+          · <button type="button" class="link link--acao" data-cancelar-alt>cancelar</button></span>
+      </div>`;
+    const montarObra = () => {
+      // Campo novo a cada troca de empresa: a lista de obras é a da empresa escolhida.
+      const lugar = local.querySelector("[data-obra-alt]");
+      lugar.innerHTML = campoManual("obra-alt", i, p, "", empresa == null ? "Escolha a empresa" : "Obra…", "Nova obra");
+      const campo = lugar.querySelector("input");
+      campo.disabled = empresa == null;
+      ligarAutocompletar(campo, {
+        carregar: () => listaUau("/api/uau/obras").then((lista) => lista.filter((o) => String(o.Empresa_obr).trim() === String(empresa))),
+        valor: (o) => o.Cod_obr, rotulo: (o) => `${o.Cod_obr} — ${o.Descr_obr}`, nome: "obra(s)",
+        vazio: `Nenhuma obra ativa da empresa ${empresa}`,
+        aoEscolher: (o) => {
+          if (Number(empresa) === Number(p.empresa_erp) && o.Cod_obr === p.obra_erp) return;
+          // empresa e obra da contabilidade: as de antes da primeira troca
+          salvarDestino({ ...p, empresa_erp: empresa, obra_manual: true,
+            empresa_contabilidade: p.obra_manual ? p.empresa_contabilidade : p.empresa_erp,
+            obra_contabilidade: p.obra_manual ? p.obra_contabilidade : p.obra_erp }, { obra_erp: o.Cod_obr }, campo, "");
+        },
+      });
+      return campo;
+    };
+    const campoEmpresa = local.querySelector("input");
+    ligarAutocompletar(campoEmpresa, {
+      carregar: () => [...nomesEmpresa].map(([codigo, nome]) => ({ codigo, nome })).sort((a, b) => a.codigo - b.codigo),
+      valor: (e) => e.codigo, rotulo: (e) => `${e.codigo} — ${e.nome}`, nome: "empresa(s)", vazio: "Nenhuma empresa ativa na UAU",
+      aoEscolher: (e) => { empresa = Number(e.codigo); montarObra().focus(); },
+    });
+    local.querySelector("[data-cancelar-alt]").addEventListener("click", () => recarregarMantendo());
+    montarObra().focus();
   }));
   conteudo.querySelectorAll("[data-obra-contabilidade]").forEach((botao) => botao.addEventListener("click", async () => {
     const p = pessoas[Number(botao.dataset.obraContabilidade)];

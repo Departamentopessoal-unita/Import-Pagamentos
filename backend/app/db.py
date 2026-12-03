@@ -939,12 +939,13 @@ def obras_manuais() -> Dict[str, Dict[str, Any]]:
 
 
 def salvar_obra_manual(chave: str, cpf: str, empresa_erp: int, obra_erp: str, insumo: Optional[str],
-                       obra_contabilidade: Optional[str]) -> None:
+                       obra_contabilidade: Optional[str], empresa_contabilidade: Optional[int] = None) -> None:
     manuais = obras_manuais()
     anterior = manuais.get(chave) or {}
     manuais[chave] = {"cpf": cpf, "empresa_erp": empresa_erp, "obra_erp": obra_erp, "insumo": insumo or None,
-                      # a obra da contabilidade é a de antes da primeira troca (trocar de novo não a perde)
+                      # empresa e obra da contabilidade são as de antes da primeira troca (trocar de novo não as perde)
                       "obra_contabilidade": anterior.get("obra_contabilidade", obra_contabilidade),
+                      "empresa_contabilidade": anterior.get("empresa_contabilidade", empresa_contabilidade),
                       "alterado_em": _agora()}
     _salvar_config(CHAVE_OBRAS_MANUAIS, manuais)
 
@@ -1025,7 +1026,8 @@ def relacao_colaboradores() -> Dict[str, Any]:
         # Obra alterada manualmente (nossa contabilidade e Miraus): vale no lugar da obra do DE/PARA.
         manual = manuais.get(chave_exclusao(cpf, extra.get("cod_empresa"))) if not extra.get("marka") else None
         if manual and insumo is ...:
-            extra.update(obra_manual=True, obra_contabilidade=obra_erp, alterado_em=manual.get("alterado_em"))
+            extra.update(obra_manual=True, obra_contabilidade=obra_erp, empresa_contabilidade=empresa_erp,
+                         alterado_em=manual.get("alterado_em"))
             empresa_erp, obra_erp = manual["empresa_erp"], manual["obra_erp"]
             insumo = manual.get("insumo") or cargos.get((empresa_erp, normalizar(cargo), obra_erp))
         if insumo is ...:  # pelo DE/PARA de cargo; na Marka vem do próprio colaborador
@@ -1076,19 +1078,47 @@ def relacao_colaboradores() -> Dict[str, Any]:
     no_empregados = {e.get("cpf") for e in origem_lote.get("empregados") or []}
     fora = {p["cpf"]: p.get("nome") for p in (origem_lote.get("liquidos") or {}).get("pagamentos") or []
             if p.get("cpf") not in no_empregados}
-    for cpf in sorted(set(fora) | set(avulsos)):
+    # Admitidos da última planilha de benefício admissional que ainda não estão na lista: viram linhas novas (selo
+    # Benefício), com empresa e obra do par empresa + obra da planilha quando ele já está ligado à UAU (aba
+    # Benefícios). O cadastro fica como "fora do Empregados" e vale para as importações seguintes.
+    ja_na_lista = {c["cpf"] for c in colaboradores}
+    admitidos: Dict[str, Dict[str, Any]] = {}
+    lote_beneficio = ultimo_lote_beneficio()
+    if lote_beneficio:
+        destinos_beneficio = carregar_destinos_beneficio()
+        for b in (lote_beneficio["origem"] or {}).get("beneficios") or []:
+            cpf = b.get("cpf")
+            if not cpf or cpf in ja_na_lista or cpf in no_empregados or cpf in admitidos:
+                continue
+            par = (chave_beneficio(b.get("empresa_planilha")), chave_beneficio(b.get("obra_planilha"))) \
+                if "empresa_planilha" in b else None
+            d = (destinos_beneficio.get(par) or {}) if par else {}
+            admitidos[cpf] = {"nome": b.get("nome"), "cargo": b.get("cargo") or b.get("funcao"),
+                              "empresa_erp": d.get("empresa_erp") if d.get("obra_erp") else b.get("empresa"),
+                              "obra_erp": d.get("obra_erp") or b.get("obra"),  # layout antigo: códigos do UAU
+                              "empresa_planilha": b.get("empresa_planilha"), "obra_planilha": b.get("obra_planilha"),
+                              "obra_sem_cadastro": bool(par) and not d.get("obra_erp")}
+    for cpf in sorted(set(fora) | set(avulsos) | set(admitidos)):
         if cpf in no_empregados:
             continue  # passou a constar no Empregados: vale o DE/PARA
         a = avulsos.get(cpf) or {}
-        empresa_erp = a.get("empresa_erp")
-        obra_erp = a.get("obra_erp") if empresa_erp is not None else None
+        adm = admitidos.get(cpf) or {}
+        if a:
+            empresa_erp = a.get("empresa_erp")
+            obra_erp = a.get("obra_erp") if empresa_erp is not None else None
+        else:  # ainda sem cadastro: o da planilha de benefício, se houver
+            empresa_erp, obra_erp = adm.get("empresa_erp"), adm.get("obra_erp")
+        extra = {"beneficio": True, "empresa_planilha": adm.get("empresa_planilha"),
+                 "obra_planilha": adm.get("obra_planilha"), "obra_sem_cadastro": adm.get("obra_sem_cadastro")} \
+            if adm else {}
         colaboradores.append(colaborador(
-            cpf, a.get("nome") or fora.get(cpf) or f"CPF {cpf}", empresa_erp, obra_erp, None,
-            insumo=a.get("insumo") if obra_erp else None, situacao_folha="Fora do Empregados",
+            cpf, a.get("nome") or fora.get(cpf) or adm.get("nome") or f"CPF {cpf}", empresa_erp, obra_erp,
+            adm.get("cargo"), insumo=a.get("insumo") if obra_erp else None,
+            situacao_folha="Admitido (benefício)" if adm and cpf not in fora else "Fora do Empregados",
             avulso=True, cadastrado=bool(a), chave=chave_exclusao(cpf, avulso=True),
-            _pago_em=lote["criado_em"] if cpf in fora else ""))
-    # Benefício admissional não entra aqui: o vínculo e o item são os de benefícios da obra (Preenchimentos ›
-    # Benefícios), sem classificação por colaborador (decisão de 06/11/2026).
+            _pago_em=lote["criado_em"] if cpf in fora else "", **extra))
+    # O lançamento do benefício em si continua no vínculo de benefícios da obra (Preenchimentos › Benefícios); a
+    # linha do admitido aqui serve para o cadastro dele nas importações de salário seguintes.
     excluidos = colaboradores_excluidos()
     if excluidos:
         visiveis = [c for c in colaboradores if c["chave"] not in excluidos]

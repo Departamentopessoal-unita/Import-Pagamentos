@@ -1207,3 +1207,7 @@ body[data-papel="visualizador"] .col-sel { display: none; }
 .obra-contabilidade { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); }
 .col-local .link--acao { font-size: 13px; padding: 0; border: 0; background: none; cursor: pointer;
   color: var(--primary-hover); text-decoration: underline; }
+/* Troca manual de empresa e obra (aba Colaboradores) */
+.edicao-local { display: grid; gap: 6px; }
+.edicao-local label { display: grid; gap: 2px; font-size: 12.5px; font-weight: 600; color: var(--ink-600); }
+.edicao-local .input-codigo { width: 100%; max-width: 240px; }

@@ -104,7 +104,7 @@ const ORIGEM_ENCARGOS = [
   ["OBRA", "Rateio", "Mesmas obras dos salários da empresa na IMPORTAÇÃO."],
   ["INSUMO", "Encargo", "FGTS, IRRF e INSS: IP00641 (Encargos sobre folha de pagamento). SINTRACON, SECONCI e Seguro de Vida (PASI): IP00642 (Sindicato/Seconsi referente à folha)."],
   ["ITEMPL / SERVICO / PRODUTO / CONTRATO", "Planejamento", "Linha desse vínculo no planejamento da obra. DHOH, JDHO e DHO: a da mesma composição (serviço) da função do colaborador. Sem o vínculo ou a composição: linha incompleta e sinalizada."],
-  ["CODIGOFORNECEDOR", "Encargo", "Fornecedor do encargo (INSS 441, FGTS 3, IRRF 154, Seguro de Vida 6871, SINTRACON 274, SECONCI 1000)."],
+  ["CODIGOFORNECEDOR", "Encargo", "Fornecedor do encargo (INSS 3, FGTS 441, IRRF 154, Seguro de Vida 6871, SINTRACON 274, SECONCI 1000)."],
   ["NOMINALCHEQUE", "Encargo", "Nome do fornecedor do encargo."],
   ["ITEMPROCESSO", "Encargo", "INSS TR00004, FGTS TR00013, IRRF TR00005, Seguro de Vida IS00178, SINTRACON TR00010, SECONCI IS01692."],
   ["VALOR", "Rateio", "Valor da guia × (salário do destino ÷ salário total da empresa). A soma fecha a guia no centavo."],

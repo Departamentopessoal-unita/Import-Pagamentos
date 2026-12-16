@@ -218,6 +218,11 @@ A aba **Informações ERP** lê dados direto da UAU pela API. Somente consulta: 
 - **Rotas:** `POST /api/depara/colaboradores/obra-manual` e `.../obra-manual/remover`. A obra e o vínculo são conferidos na UAU.
 - **Correção junto:** a aba Colaboradores podia receber, de uma montagem anterior ainda carregando o planejamento, item e situação de outra pessoa. Agora a montagem antiga para quando há uma nova.
 
+## Fornecedor do INSS e do FGTS (16/12/2026)
+
+- Os fornecedores estavam invertidos. Agora são **INSS = fornecedor 3** (insumo TR00004) e **FGTS = fornecedor 441** (insumo TR00013) (`config.ENCARGOS`).
+- Gravações de encargos feitas antes continuam com o fornecedor antigo. Para corrigir uma gravação que ainda não virou processo no UAU, grave os encargos de novo.
+
 ## Insumo do INSS e do FGTS (16/11/2026)
 
 - Os códigos estavam invertidos. Agora são **INSS = TR00004** e **FGTS = TR00013** (`config.ENCARGOS`).

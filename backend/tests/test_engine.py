@@ -342,3 +342,10 @@ if __name__ == "__main__":
         f()
         print("OK", f.__name__)
     print(f"{len(funcoes)} testes passaram")
+
+
+def test_fornecedores_inss_e_fgts():
+    from backend.app.config import ENCARGOS
+    por_id = {e["id"]: e for e in ENCARGOS}
+    assert (por_id["INSS"]["codigo"], por_id["INSS"]["codigo_fornecedor"]) == ("TR00004", 3)
+    assert (por_id["FGTS"]["codigo"], por_id["FGTS"]["codigo_fornecedor"]) == ("TR00013", 441)

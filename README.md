@@ -218,6 +218,15 @@ A aba **Informações ERP** lê dados direto da UAU pela API. Somente consulta: 
 - **Rotas:** `POST /api/depara/colaboradores/obra-manual` e `.../obra-manual/remover`. A obra e o vínculo são conferidos na UAU.
 - **Correção junto:** a aba Colaboradores podia receber, de uma montagem anterior ainda carregando o planejamento, item e situação de outra pessoa. Agora a montagem antiga para quando há uma nova.
 
+## Histórico mais rápido e 13º como base de rateio (18/12/2026)
+
+**Desempenho:** a lista do Histórico lia cada gravação inteira (todas as linhas), uma consulta ao banco por gravação, só para mostrar as empresas. Agora as empresas vêm do resumo, numa consulta só, e só as gravações antigas sem essa lista leem as linhas, todas juntas. Validações › Saldo do planejamento fazia quatro consultas por gravação; agora são três no total. O aviso de "empresa já importada no mês" também passou a consultar tudo de uma vez. Na versão publicada cada consulta é uma ida ao Supabase pela rede, então o ganho cresce com o número de gravações.
+
+**Base de rateio pelo 13º:** em Preenchimentos › Guias de encargos, a empresa **sem nenhum salário gravado** no Histórico pode usar uma gravação de **13º Salário** como base de rateio. Ela aparece como "13º MM/AAAA" na lista.
+- Empresa com algum salário gravado continua vendo só os salários. O 13º não aparece, e o salvar recusa.
+- Se a empresa usava o 13º e depois ganha um salário gravado, a base de 13º deixa de valer e é preciso escolher um salário.
+- Na IMPORTAÇÃO ENCARGOS, o texto da base mostra "13º de MM/AAAA" no lugar de "salários de".
+
 ## Fornecedor do INSS e do FGTS (16/12/2026)
 
 - Os fornecedores estavam invertidos. Agora são **INSS = fornecedor 3** (insumo TR00004) e **FGTS = fornecedor 441** (insumo TR00013) (`config.ENCARGOS`).

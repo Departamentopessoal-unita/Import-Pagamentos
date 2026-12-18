@@ -456,13 +456,23 @@ def historico_do_lote(id_lote: str, tipo: str) -> Optional[Dict[str, Any]]:
     return _historico_meta(r) if r else None
 
 
+def empresas_das_gravacoes(metas: List[Dict[str, Any]]) -> Dict[int, List[Any]]:
+    """{id: empresas UAU} das gravações listadas (metas de listar_historico). Vem do resumo; só as gravações antigas,
+    que não guardam a lista no resumo, leem as linhas (uma consulta só, com o cache de linhas_das_gravacoes).
+    Antes a tela do Histórico lia a gravação inteira, uma consulta por gravação, só para saber as empresas."""
+    empresas = {m["id"]: (m.get("resumo") or {}).get("empresas") for m in metas}
+    antigas = [m for m in metas if empresas[m["id"]] is None]
+    if antigas:
+        for i, linhas in linhas_das_gravacoes(antigas).items():
+            empresas[i] = sorted({l.get("EMPRESA") for l in linhas}, key=lambda e: (e is None, str(e)))
+    return empresas
+
+
 def empresas_do_historico(id_registro: int) -> List[Any]:
     """Empresas UAU das linhas da gravação (gravações antigas não guardam a lista no resumo)."""
-    registro = obter_historico(id_registro) or {}
-    empresas = (registro.get("resumo") or {}).get("empresas")
-    if empresas is None:
-        empresas = sorted({l.get("EMPRESA") for l in registro.get("linhas") or []}, key=lambda e: (e is None, str(e)))
-    return empresas
+    with transacao() as conn:
+        r = conn.execute(f"SELECT {_CAMPOS_HISTORICO} FROM historico WHERE id = ?", (id_registro,)).fetchone()
+    return empresas_das_gravacoes([_historico_meta(r)])[id_registro] if r else []
 
 
 def historico_do_tipo(tipo: str, competencia: str) -> Optional[Dict[str, Any]]:
@@ -470,6 +480,20 @@ def historico_do_tipo(tipo: str, competencia: str) -> Optional[Dict[str, Any]]:
         r = conn.execute(f"SELECT {_CAMPOS_HISTORICO} FROM historico WHERE tipo = ? AND competencia = ?",
                          (tipo, competencia)).fetchone()
     return _historico_meta(r) if r else None
+
+
+def processos_das_gravacoes(ids: List[int]) -> Dict[int, Dict[int, Dict[str, Any]]]:
+    """processos_da_gravacao de várias gravações numa consulta só: {id da gravação: {NUMERO: situação...}}."""
+    por_gravacao: Dict[int, Dict[int, Dict[str, Any]]] = {i: {} for i in ids}
+    if not ids:
+        return por_gravacao
+    with transacao() as conn:
+        for r in conn.execute("SELECT historico_id, numero, situacao, numero_processo, mensagem, atualizado_em, numero_nota, "
+                              "observacao_ok FROM processos_uau WHERE historico_id IN (" + ", ".join("?" for _ in ids)
+                              + ")", tuple(ids)):
+            linha = dict(r)
+            por_gravacao.setdefault(linha.pop("historico_id"), {})[r["numero"]] = linha
+    return por_gravacao
 
 
 def processos_da_gravacao(id_registro: int) -> Dict[int, Dict[str, Any]]:

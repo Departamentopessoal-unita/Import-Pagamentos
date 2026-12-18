@@ -563,7 +563,7 @@ function lerMoeda(texto) {
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : NaN;
 }
 
-// Preenchimentos: um quadro por empresa com a base de rateio (salários gravados daquela empresa)
+// Preenchimentos: um quadro por empresa com a base de rateio (salários gravados daquela empresa; sem nenhum, 13º)
 // e o valor de cada guia. Todos os quadros são salvos de uma vez.
 async function montarGuias(caixa) {
   let dados;
@@ -580,7 +580,8 @@ async function montarGuias(caixa) {
   }
   const formatar = (v) => (v ? numero.format(v) : "");
   // Cada importação é uma gravação: no mesmo mês pode haver mais de uma; a data da gravação as diferencia.
-  const rotuloBase = (o) => `${mesAno(o.competencia)} · ${moeda.format(o.salario)} · ${o.colaboradores} colab.`
+  // Empresa sem salário gravado: as opções são gravações de 13º Salário (marcadas como "13º").
+  const rotuloBase = (o) => `${o.tipo === "decimo_terceiro" ? "13º " : ""}${mesAno(o.competencia)} · ${moeda.format(o.salario)} · ${o.colaboradores} colab.`
     + ` · gravado ${dataBr(o.gravado_em)}${o.parcial ? " · parcial" : ""}`;
 
   // Compacto: um quadro de uma linha por empresa (empresa · base de rateio · 6 guias · total), cabeçalho único.
@@ -596,10 +597,11 @@ async function montarGuias(caixa) {
         <div class="guia-empresa__nome" title="${esc(`${emp.empresa} – ${emp.nome || ""}`)}"><b>${esc(emp.empresa)}</b>${emp.nome ? ` – ${esc(emp.nome)}` : ""}</div>
         <div class="guia-empresa__base"><span class="guia-empresa__rotulo">Base de rateio</span>${emp.opcoes.length ? (() => {
           const atual = emp.opcoes.find((o) => o.id === emp.base_id);
-          return `<input type="text" class="input-base" autocomplete="off" data-base placeholder="Digite o mês (ex.: 10/2026)…"
+          return `<input type="text" class="input-base" autocomplete="off" data-base placeholder="${emp.opcoes[0].tipo === "decimo_terceiro" ? "Sem salário: 13º do mês (ex.: 12/2026)…" : "Digite o mês (ex.: 10/2026)…"}"
+            title="${emp.opcoes[0].tipo === "decimo_terceiro" ? "Empresa sem salário gravado: a base de rateio é uma gravação de 13º Salário" : ""}"
             data-valor="${atual ? atual.id : ""}" data-original="${atual ? atual.id : ""}" value="${esc(atual ? rotuloBase(atual) : "")}"
             aria-label="Base de rateio da empresa ${esc(emp.empresa)}">`;
-        })() : `<span class="muted">Sem salário gravado no Histórico</span>`}</div>
+        })() : `<span class="muted">Sem salário nem 13º gravado no Histórico</span>`}</div>
         ${encargos.map((e) => {
           const pg = (emp.pagamentos || {})[e.id] || {};
           const rotulo = `${e.nome} da empresa ${emp.empresa}`;
@@ -701,7 +703,8 @@ async function montarGuias(caixa) {
     const emp = empresas.find((e) => String(e.empresa) === s.closest("[data-empresa]").dataset.empresa);
     const avaliar = () => marcar(`${emp.empresa}|base`, baseEscolhida(s) !== s.dataset.original);
     ligarAutocompletar(s, { carregar: () => emp.opcoes, valor: (o) => o.id, rotulo: rotuloBase, exibir: rotuloBase,
-      nome: "salário(s) gravado(s)", vazio: "Nenhum salário gravado desta empresa", aoEscolher: avaliar });
+      nome: emp.opcoes.length && emp.opcoes[0].tipo === "decimo_terceiro" ? "13º gravado(s)" : "salário(s) gravado(s)",
+      vazio: "Nenhum salário gravado desta empresa", aoEscolher: avaliar });
     s.addEventListener("blur", avaliar);
     s.addEventListener("input", () => { if (!s.value.trim()) avaliar(); });
   });
@@ -793,7 +796,7 @@ async function viewEncargos() {
     rotuloLinhas: "Linhas (rateio das guias)",
     contexto: (d) => {
       const bases = Object.entries(d.bases || {});
-      return bases.length ? `Base de rateio: ${bases.map(([emp, b]) => `empresa ${emp} → salários de ${mesAno(b.competencia)}`).join(" · ")}` : "";
+      return bases.length ? `Base de rateio: ${bases.map(([emp, b]) => `empresa ${emp} → ${b.tipo === "decimo_terceiro" ? "13º" : "salários"} de ${mesAno(b.competencia)}`).join(" · ")}` : "";
     },
     semLinhas: () => `<div class="card estado-vazio">
       <h2 class="card__titulo">Nenhuma guia de encargo para ratear</h2>
@@ -1001,7 +1004,7 @@ const AJUSTES_PENDENCIA = {
   PREENCHIMENTO_OBSERVACAO: ["Importação", "Informe a observação no quadro do topo e clique em Gravar dados.", "#/importacao/planilha"],
   PREENCHIMENTO_MES_PLANEJAMENTO: ["Parâmetros", "Informe o mês de planejamento (MESPL).", "#/parametros"],
   ESTAGIARIO_VALOR_MENOR_QUE_VT: ["Parâmetros", "Confira o valor do VT do estagiário ou o líquido no arquivo.", "#/parametros"],
-  GUIA_SEM_SALARIO: ["Preenchimentos › Guias de encargos", "Escolha uma base de rateio com salários da empresa ou retire a guia.", "#/preenchimentos/guias"],
+  GUIA_SEM_SALARIO: ["Preenchimentos › Guias de encargos", "Escolha uma base de rateio com salários da empresa (ou 13º, se ela não tiver salário gravado) ou retire a guia.", "#/preenchimentos/guias"],
   GUIA_SEM_VENCIMENTO: ["Preenchimentos › Guias de encargos", "Informe o vencimento no campo de data logo abaixo do valor da guia e clique em Salvar guias.", "#/preenchimentos/guias"],
   GUIA_VENCIDA: ["Preenchimentos › Guias de encargos", "Não se lança pagamento vencido: informe um vencimento de hoje em diante e clique em Salvar guias.", "#/preenchimentos/guias"],
   SALARIO_SEM_EMPRESA: ["Preenchimentos › Empresa", "Defina a empresa UAU dos salários que ficaram fora do rateio.", "#/preenchimentos/empresas"],

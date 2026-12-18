@@ -318,11 +318,11 @@ def _situacao_gravacao_do_lote(tipo: str, id_lote: str, competencia: str, linhas
     empresas = set(_empresas(linhas))
     mes, fonte = str(competencia)[:7], fonte_da_competencia(competencia)
     repetidas = []
-    for h in db.listar_historico(tipo):
-        if (gravado and h["id"] == gravado["id"]) or str(h["competencia"])[:7] != mes \
-                or fonte_da_competencia(h["competencia"]) != fonte:
-            continue
-        em_comum = [e for e in db.empresas_do_historico(h["id"]) if e in empresas]
+    do_mes = [h for h in db.listar_historico(tipo) if not (gravado and h["id"] == gravado["id"])
+              and str(h["competencia"])[:7] == mes and fonte_da_competencia(h["competencia"]) == fonte]
+    empresas_de = db.empresas_das_gravacoes(do_mes)
+    for h in do_mes:
+        em_comum = [e for e in empresas_de[h["id"]] if e in empresas]
         if em_comum:
             repetidas.append({"id": h["id"], "gravado_em": h["gravado_em"], "empresas": _rotulo_empresas(em_comum)})
     return {"gravado": gravado and {"id": gravado["id"], "gravado_em": gravado["gravado_em"],
@@ -609,19 +609,49 @@ def _salarios_por_empresa(registro: Dict[str, Any]) -> Dict[int, Dict[str, Any]]
     return por_empresa
 
 
+# Base de rateio dos encargos: uma gravação de salários da empresa. Empresa sem nenhum salário gravado no Histórico
+# pode usar uma gravação de 13º Salário (decisão de 18/12/2026); com algum salário gravado, só salários.
+TIPOS_BASE_RATEIO = ("salario", "decimo_terceiro")
+
+
+def _opcoes_base_rateio() -> Dict[int, List[Dict[str, Any]]]:
+    """{empresa: gravações que podem ser a base de rateio dela}: as de salário com salários dela; sem nenhuma, as de
+    13º. Cada opção leva o tipo (salario | decimo_terceiro)."""
+    metas = [h for tipo in TIPOS_BASE_RATEIO for h in db.listar_historico(tipo)]
+    linhas = db.linhas_das_gravacoes(metas)  # uma consulta só (antes, uma por gravação)
+    por_tipo: Dict[str, Dict[int, List[Dict[str, Any]]]] = {t: {} for t in TIPOS_BASE_RATEIO}
+    for g in metas:
+        for empresa, e in _salarios_por_empresa({"linhas": linhas[g["id"]]}).items():
+            por_tipo[g["tipo"]].setdefault(empresa, []).append({
+                "id": g["id"], "tipo": g["tipo"], "competencia": g["competencia"], "gravado_em": g["gravado_em"],
+                "parcial": not g["resumo"].get("pode_gerar"), "salario": round(e["salario"], 2),
+                "colaboradores": len(e["colaboradores"])})
+    empresas = set(por_tipo["salario"]) | set(por_tipo["decimo_terceiro"])
+    return {emp: por_tipo["salario"].get(emp) or por_tipo["decimo_terceiro"].get(emp, []) for emp in empresas}
+
+
 def _linhas_base(bases: Dict[str, int]) -> Dict[str, Any]:
-    """Linhas de salário de cada empresa, tiradas da gravação escolhida como base dela."""
+    """Linhas de salário (ou de 13º, para empresa sem salário gravado) de cada empresa, tiradas da gravação
+    escolhida como base dela. Uma base de 13º deixa de valer quando a empresa passa a ter salário gravado."""
     linhas: List[Dict[str, Any]] = []
     usadas: Dict[str, Dict[str, Any]] = {}
     cache: Dict[int, Optional[Dict[str, Any]]] = {}
+    permitidas: Optional[Dict[int, set]] = None
     for empresa, id_base in bases.items():
+        if not id_base:
+            continue
         if id_base not in cache:
             cache[id_base] = db.obter_historico(id_base)
         registro = cache[id_base]
-        if not registro or registro["tipo"] != "salario":
+        if not registro or registro["tipo"] not in TIPOS_BASE_RATEIO:
             continue
+        if registro["tipo"] != "salario":
+            if permitidas is None:
+                permitidas = {emp: {o["id"] for o in ops} for emp, ops in _opcoes_base_rateio().items()}
+            if registro["id"] not in permitidas.get(int(empresa), set()):
+                continue
         linhas += [l for l in registro["linhas"] if str(l.get("EMPRESA")) == str(empresa)]
-        usadas[str(empresa)] = {"id": registro["id"], "competencia": registro["competencia"]}
+        usadas[str(empresa)] = {"id": registro["id"], "tipo": registro["tipo"], "competencia": registro["competencia"]}
     return {"linhas": linhas, "bases": usadas}
 
 
@@ -719,18 +749,9 @@ def gravar_encargos() -> Dict[str, Any]:
 
 
 def guias_para_preenchimento() -> Dict[str, Any]:
-    """Um quadro por empresa: as gravações de salário que têm salários dela (opções de base de rateio),
-    a base escolhida e as guias já preenchidas."""
-    metas = db.listar_historico("salario")
-    linhas = db.linhas_das_gravacoes(metas)  # uma consulta só (antes, uma por gravação)
-    gravacoes = [{**h, "linhas": linhas[h["id"]]} for h in metas]
-    opcoes: Dict[int, List[Dict[str, Any]]] = {}
-    for g in gravacoes:
-        for empresa, e in _salarios_por_empresa(g).items():
-            opcoes.setdefault(empresa, []).append({
-                "id": g["id"], "competencia": g["competencia"], "gravado_em": g["gravado_em"],
-                "parcial": not g["resumo"].get("pode_gerar"), "salario": round(e["salario"], 2),
-                "colaboradores": len(e["colaboradores"])})
+    """Um quadro por empresa: as gravações de salário que têm salários dela (opções de base de rateio; sem nenhuma,
+    as de 13º Salário), a base escolhida e as guias já preenchidas."""
+    opcoes = _opcoes_base_rateio()
     guias = db.obter_guias()
     bases = db.obter_bases_encargos()
     pagamentos = db.obter_pagamentos_guias()
@@ -790,12 +811,18 @@ def salvar_guias_e_bases(guias: Dict[str, Dict[str, float]], bases: Dict[str, in
                                          "data futura (não se lança pagamento vencido).")
                 limpos.setdefault(emp, {})[enc] = {"vencimento": p.get("vencimento") or "",
                                                    "forma": (p.get("forma") or "") if codigo else "", "codigo": codigo}
+    opcoes = _opcoes_base_rateio() if any(bases.values()) else {}
     for empresa, id_base in bases.items():
         if not id_base:
             continue
-        registro = db.obter_historico(int(id_base))
-        if not registro or registro["tipo"] != "salario" or int(empresa) not in _salarios_por_empresa(registro):
-            raise RegraDeNegocio(f"A base de rateio da empresa {empresa} precisa ser uma gravação de salários dessa empresa.")
+        validas = opcoes.get(int(empresa)) or []
+        if int(id_base) not in {o["id"] for o in validas}:
+            if validas and validas[0]["tipo"] == "salario" and \
+                    (db.obter_historico(int(id_base), com_linhas=False) or {}).get("tipo") == "decimo_terceiro":
+                raise RegraDeNegocio(f"A empresa {empresa} tem salário gravado no Histórico: a base de rateio dela "
+                                     "precisa ser uma gravação de salários (o 13º só vale para empresa sem salário).")
+            raise RegraDeNegocio(f"A base de rateio da empresa {empresa} precisa ser uma gravação de salários dessa "
+                                 "empresa (ou de 13º Salário, se ela não tiver salário gravado).")
     sem_base = [emp for emp, valores in guias.items() if any(valores.values()) and not bases.get(emp)]
     if sem_base:
         raise RegraDeNegocio(f"Escolha a base de rateio da(s) empresa(s) {', '.join(sorted(sem_base))} antes de salvar as guias.")
@@ -817,12 +844,17 @@ def linhas_a_lancar(id_registro: int) -> Dict[str, Any]:
     registro = db.obter_historico(id_registro)
     if registro is None:
         return {"registro": None, "linhas": [], "incompletas": 0}
-    enviados = db.processos_da_gravacao(id_registro)
+    return _a_lancar(registro, registro["linhas"], db.processos_da_gravacao(id_registro),
+                     db.empresas_das_gravacoes([registro])[id_registro])
+
+
+def _a_lancar(registro: Dict[str, Any], todas: List[Dict[str, Any]], enviados: Dict[int, Dict[str, Any]],
+              empresas: List[Any]) -> Dict[str, Any]:
     rotulo = (f"{_rotulo_gravacao(registro['tipo'], registro['competencia'])} {_mes_ano(registro['competencia'])}"
-              f" · empresa {_rotulo_empresas(db.empresas_do_historico(id_registro))}")
-    linhas = [{**l, "_gravacao": rotulo} for l in registro["linhas"]
+              f" · empresa {_rotulo_empresas(empresas)}")
+    linhas = [{**l, "_gravacao": rotulo} for l in todas
               if l.get("_ok") and (enviados.get(l.get("NUMERO")) or {}).get("situacao") not in _JA_NO_UAU]
-    return {"registro": registro, "linhas": linhas, "incompletas": sum(1 for l in registro["linhas"] if not l.get("_ok"))}
+    return {"registro": registro, "linhas": linhas, "incompletas": sum(1 for l in todas if not l.get("_ok"))}
 
 
 def _mes_ano(competencia: Any) -> str:
@@ -834,10 +866,15 @@ def saldo_planejamento(ids: Optional[List[int]] = None, atualizar: bool = False)
     """Saldo do mês de planejamento (UAU) x valor das linhas que ainda vão virar processo, por empresa, obra,
     vínculo e item. ids = gravações do Histórico consideradas (vazio = todas)."""
     gravacoes, linhas = [], []
-    for h in db.listar_historico():
-        a_lancar = linhas_a_lancar(h["id"])
+    # Tudo de uma vez (antes eram quatro consultas por gravação, cada uma lendo a gravação inteira).
+    metas = db.listar_historico()
+    todas = db.linhas_das_gravacoes(metas)
+    enviados = db.processos_das_gravacoes([h["id"] for h in metas])
+    empresas = db.empresas_das_gravacoes(metas)
+    for h in metas:
+        a_lancar = _a_lancar(h, todas[h["id"]], enviados[h["id"]], empresas[h["id"]])
         gravacoes.append({"id": h["id"], "tipo": h["tipo"], "rotulo": ROTULOS_HISTORICO.get(h["tipo"], h["tipo"]),
-                          "empresas": _rotulo_empresas(db.empresas_do_historico(h["id"])),
+                          "empresas": _rotulo_empresas(empresas[h["id"]]),
                           "competencia": h["competencia"], "pendentes": len(a_lancar["linhas"]),
                           "valor": round(sum(l.get("VALOR") or 0 for l in a_lancar["linhas"]), 2),
                           "incompletas": a_lancar["incompletas"],

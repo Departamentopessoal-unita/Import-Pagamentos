@@ -818,9 +818,11 @@ def listar_historico() -> List[Dict[str, Any]]:
         nomes = {int(e["Codigo_emp"]): e.get("Desc_emp") for e in uau.consultar("empresas")}
     except uau.ErroUAU:
         nomes = {}
+    metas = db.listar_historico()
+    empresas = db.empresas_das_gravacoes(metas)  # do resumo, sem ler as linhas de cada gravação
     return [{**h, "empresas": [{"codigo": e, "nome": nomes.get(e) if isinstance(e, int) else None}
-                               for e in db.empresas_do_historico(h["id"])]}
-            for h in db.listar_historico()]
+                               for e in empresas[h["id"]]]}
+            for h in metas]
 
 
 @app.get("/api/historico/{id_registro}")

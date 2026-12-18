@@ -64,7 +64,7 @@ def test_aviso_quando_a_empresa_ja_foi_importada_no_mes():
                  {"id": 9, "competencia": "2026-09-bbbbbb", "gravado_em": "2026-09-30T09:00:00"}]
     empresas = {19: [69], 20: [57], 14: [45], 9: [57]}
     with _trocar(db, historico_do_lote=lambda l, t: None, listar_historico=lambda tipo=None: historico,
-                 empresas_do_historico=lambda i: empresas[i]):
+                 empresas_das_gravacoes=lambda metas: {m["id"]: empresas[m["id"]] for m in metas}):
         s = servico._situacao_gravacao_do_lote("salario", "lote", "2026-10-ccccc", [_linha(1, 57, 1.0), _linha(2, 8, 1.0)])
         assert s["gravado"] is None and s["empresas"] == "57, 8"
         assert [(g["id"], g["empresas"]) for g in s["ja_importadas"]] == [(20, "57")]  # nem outro mês, nem Marka
